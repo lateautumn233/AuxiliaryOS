@@ -31,7 +31,9 @@ static int bootmenu_uefi_add(
 	entry->action=BOOTMENU_ACTION_EFI;
 	snprintf(entry->id,sizeof(entry->id),"%s:%s",id,volume->device);
 	snprintf(entry->title,sizeof(entry->title),"%s",title);
-	snprintf(entry->detail,sizeof(entry->detail),"%s %s",volume->device,path);
+	/* a volume inside a disk image is named by the image, not the device it was mapped to */
+	if(volume->source[0])snprintf(entry->detail,sizeof(entry->detail),"%s",volume->source);
+	else snprintf(entry->detail,sizeof(entry->detail),"%s %s",volume->device,path);
 	if(bootmenu_volume_path(volume,path,entry->path,sizeof(entry->path))<0){
 		list->count--;
 		return -1;

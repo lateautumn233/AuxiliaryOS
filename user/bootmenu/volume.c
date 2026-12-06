@@ -182,6 +182,20 @@ static int bootmenu_add_volume(
 	return 0;
 }
 
+/* The image file a mapped disk (dm-N) was made from, as vhdmap recorded it. */
+static void bootmenu_volume_source(bootmenu_volume*volume,const char*disk){
+	char path[sizeof(BOOTMENU_VHDMAP_DIR)+BOOTMENU_DEVICE_MAX+1U],*data=NULL;
+	size_t length=0;
+	if(strncmp(disk,"dm-",3))return;
+	snprintf(path,sizeof(path),"%s/%s",BOOTMENU_VHDMAP_DIR,disk);
+	if(bootmenu_read_file(path,&data,&length)<0)return;
+	size_t line=strcspn(data,"\n");
+	if(line>=sizeof(volume->source))line=sizeof(volume->source)-1U;
+	memcpy(volume->source,data,line);
+	volume->source[line]=0;
+	free(data);
+}
+
 /* Marks the partition node of entry index and adds it when it holds FAT. */
 static int bootmenu_add_partition(
 	bootmenu_device_set*devices,bootmenu_volume_set*set,const char*disk,
@@ -193,7 +207,9 @@ static int bootmenu_add_partition(
 	if((found=bootmenu_device_index(devices,name))<0)return 0;
 	devices->covered[found]=true;
 	if(!bootmenu_device_is_fat(name))return 0;
-	return bootmenu_add_volume(set,name,label,role);
+	if(bootmenu_add_volume(set,name,label,role)<0)return -1;
+	bootmenu_volume_source(&set->volumes[set->count-1],disk);
+	return 0;
 }
 
 /* header is a scratch sector-sized buffer. */

@@ -18,6 +18,7 @@
 #define BOOTMENU_DEVICE_MAX 32U
 #define BOOTMENU_TEXT_MAX 128U
 #define BOOTMENU_ID_MAX (BOOTMENU_TEXT_MAX+8U)
+#define BOOTMENU_VHDMAP_DIR "/run/vhdmap"
 #define BOOTMENU_NAME_MAX 16U
 #define BOOTMENU_ICON_MAX 128U
 #define BOOTMENU_FILE_LIMIT (64U*1024U)
@@ -55,6 +56,9 @@ typedef struct bootmenu_volume{
 	/* Opened without a mount, so the EFI image gets the partition's own device path. */
 	char root[BOOTMENU_DEVICE_MAX+32U];
 	bootmenu_volume_role role;
+	/* Where a disk image this volume is inside lives ("vda2 /vhd/pe.vhdx"), shown in place
+	 * of the device: vhdmap leaves it in BOOTMENU_VHDMAP_DIR under the mapped disk's name. */
+	char source[BOOTMENU_TEXT_MAX];
 }bootmenu_volume;
 
 typedef enum bootmenu_action{
