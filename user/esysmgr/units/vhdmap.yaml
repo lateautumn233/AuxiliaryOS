@@ -1,0 +1,18 @@
+# Map the VHDX files on f2fs volumes (/ and two levels below) as partitioned dm disks
+# before the boot menu looks: their ESPs then offer the loaders inside, Windows Boot
+# Manager first. bootmgrd rescans as disks come, so a slow volume still shows up.
+name: vhdmap
+type: service
+description: Map VHDX files on f2fs volumes as disks for the boot menu
+wanted-by:
+  - system
+before:
+  - bootmgrd
+service:
+  mode: once
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      command: /bin/vhdmap --scan

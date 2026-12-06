@@ -13,7 +13,7 @@ endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
-	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
+	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl vhdmap
 kifs-units += emulated-input
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \

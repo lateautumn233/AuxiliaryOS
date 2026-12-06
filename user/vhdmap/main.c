@@ -19,6 +19,8 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/ioctl.h>
+#include<sys/stat.h>
+#include<strings.h>
 #include<linux/aux-dm.h>
 #include"bootdisk.h"
 
@@ -100,83 +102,249 @@ static int verify(struct bootdisk*bd,const char*path,unsigned samples){
 
 static void usage(void){
 	puts("Usage: vhdmap [OPTION]... VOLUME FILE");
+	puts("       vhdmap --scan[=DIR] [--depth N] [OPTION]...");
 	puts("Map FILE (a VHDX on the f2fs block device VOLUME) to a dm device scanned for partitions.");
-	puts("\n  -n, --dry-run        print the table, create nothing");
+	puts("With --scan, map every *.vhdx under DIR (default /) of every f2fs block device, each");
+	puts("labelled after its file name: the boot menu then finds the loaders on their ESPs.");
+	puts("\n  -s, --scan[=DIR]     find the VHDX files to map instead of naming one");
+	puts("  -d, --depth N        with --scan, directory levels below DIR to look in (default 2)");
+	puts("  -n, --dry-run        print the table, create nothing");
 	puts("  -l, --label LABEL    dm partition label (default: vhdx)");
 	puts("  -w, --writable       allow writes (default: read-only)");
 	puts("  -v, --verify N       after creating, compare N spread reads with the reference reader");
 	puts("  -h, --help           display this help and exit");
 }
 
-int main(int argc,char**argv){
-	static const struct option options[]={
-		{"dry-run",no_argument,NULL,'n'},{"label",required_argument,NULL,'l'},
-		{"writable",no_argument,NULL,'w'},{"verify",required_argument,NULL,'v'},
-		{"help",no_argument,NULL,'h'},{NULL,0,NULL,0},
-	};
-	bool dry=false,writable=false;
-	const char*label="vhdx";
-	unsigned samples=0;
-	int c;
-	while((c=getopt_long(argc,argv,"nl:wv:h",options,NULL))!=-1)switch(c){
-		case 'n':dry=true;break;
-		case 'l':label=optarg;break;
-		case 'w':writable=true;break;
-		case 'v':samples=(unsigned)strtoul(optarg,NULL,0);break;
-		case 'h':usage();return 0;
-		default:usage();return 2;
-	}
-	if(argc-optind!=2){usage();return 2;}
-	const char*device=argv[optind],*file=argv[optind+1];
+typedef struct map_options{bool dry,writable;unsigned samples;}map_options;
+
+/* The boot menu names the volumes inside a mapped disk after the image they come from. */
+#define SOURCE_DIR "/run/vhdmap"
+
+static void record_source(const char*disk,const char*device,const char*file){
+	char path[sizeof(SOURCE_DIR)+AUX_DM_NAME_MAX+1];
+	(void)mkdir(SOURCE_DIR,0755);
+	snprintf(path,sizeof(path),"%s/%s",SOURCE_DIR,disk);
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd<0){perror(path);return;}
+	char line[640];
+	int n=snprintf(line,sizeof(line),"%s %s\n",device,file);
+	if(n>0&&write(fd,line,(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1))<0)perror(path);
+	close(fd);
+}
+
+static int map_file(const char*device,const char*file,const char*label,const map_options*options){
 	const char*base=strrchr(device,'/');
 	base=base?base+1:device;
 	volume v={.fd=open(device,O_RDONLY)};
 	if(v.fd<0){perror(device);return 1;}
 	off_t end=lseek(v.fd,0,SEEK_END);
-	if(end<=0){perror("lseek");return 1;}
+	if(end<=0){perror("lseek");close(v.fd);return 1;}
 	v.bytes=(uint64_t)end;
 	struct f2fs_ops ops={.ctx=&v,.read=volume_read,.alloc=volume_alloc,.free=volume_free};
 	struct bootdisk bd;
 	int err=bootdisk_open(&bd,&ops,v.bytes,file);
 	if(err){
 		fprintf(stderr,"vhdmap: %s: %s (%d)\n",file,bootdisk_strerror(err),err);
+		close(v.fd);
 		return 1;
 	}
 	printf("%s: virtual disk %llu MiB, block %u KiB, sector %u, %u file extents\n",file,
 		(unsigned long long)(bd.disk_size>>20),bd.block_size/1024,bd.sector_size,bd.ext_count);
 	table t={0};
-	if((err=build(&bd,&t))){bootdisk_close(&bd);return 1;}
+	int rc=1;
+	if(build(&bd,&t))goto done;
 	size_t linear=0;
 	for(size_t i=0;i<t.count;i++)if(t.entries[i].type==AUX_DM_TARGET_LINEAR)linear++;
 	printf("table: %zu targets (%zu linear, %zu zero)\n",t.count,linear,t.count-linear);
-	if(dry){
+	if(options->dry){
 		for(size_t i=0;i<t.count;i++)printf("%llu %llu %s %s %llu\n",
 			(unsigned long long)t.entries[i].start,(unsigned long long)t.entries[i].length,
 			t.entries[i].type==AUX_DM_TARGET_LINEAR?"linear":"zero",base,
 			(unsigned long long)t.entries[i].offset);
-		bootdisk_close(&bd);
-		return 0;
+		rc=0;
+		goto done;
 	}
-	if(t.count>AUX_DM_TARGETS_MAX){fprintf(stderr,"vhdmap: too many targets\n");return 1;}
+	if(t.count>AUX_DM_TARGETS_MAX){fprintf(stderr,"vhdmap: too many targets\n");goto done;}
 	aux_dm_request request={
 		.version=AUX_DM_CONTROL_VERSION,
-		.flags=AUX_DM_PARTITIONS|(writable?0:AUX_DM_READ_ONLY),
+		.flags=AUX_DM_PARTITIONS|(options->writable?0:AUX_DM_READ_ONLY),
 		.targets=(uint64_t)(uintptr_t)t.entries,.count=(uint32_t)t.count,
 	};
 	snprintf(request.device,sizeof(request.device),"%s",base);
 	snprintf(request.label,sizeof(request.label),"%s",label);
 	int control=open("/dev/mapper-control",O_RDWR);
-	if(control<0){perror("/dev/mapper-control");return 1;}
-	if(ioctl(control,AUX_DM_CREATE,&request)<0){perror("AUX_DM_CREATE");return 1;}
+	if(control<0){perror("/dev/mapper-control");goto done;}
+	if(ioctl(control,AUX_DM_CREATE,&request)<0){perror("AUX_DM_CREATE");close(control);goto done;}
 	close(control);
 	printf("created /dev/%s\n",request.name);
-	int rc=0;
-	if(samples){
+	record_source(request.name,base,file);
+	rc=0;
+	if(options->samples){
 		char path[64];
 		snprintf(path,sizeof(path),"/dev/%s",request.name);
-		rc=verify(&bd,path,samples);
+		rc=verify(&bd,path,options->samples);
 	}
+done:
 	bootdisk_close(&bd);
 	free(t.entries);
+	close(v.fd);
 	return rc;
+}
+
+/* ---- --scan ---- */
+
+#define SCAN_DEFAULT_DIR "/"
+/* DIR itself and two levels below it (/vhd, /vhd/win11): enough for an image directory,
+   while a data partition with a large tree is not walked whole at every boot */
+#define SCAN_DEFAULT_DEPTH 2U
+#define SCAN_PATH_MAX 512U
+
+typedef struct name_list{char(*names)[SCAN_PATH_MAX];f2fs_u32*inos;size_t count,capacity;}name_list;
+
+static int name_add(name_list*list,const char*prefix,const f2fs_u8*name,size_t length,f2fs_u32 ino){
+	char path[SCAN_PATH_MAX];
+	int n=snprintf(path,sizeof(path),"%s%s%.*s",prefix,prefix[0]&&prefix[strlen(prefix)-1]=='/'?"":"/",
+		(int)length,(const char*)name);
+	if(n<0||(size_t)n>=sizeof(path))return 0;          /* too deep to name: skipped */
+	if(list->count==list->capacity){
+		size_t capacity=list->capacity?list->capacity*2:16;
+		char(*names)[SCAN_PATH_MAX]=realloc(list->names,capacity*sizeof(*names));
+		if(!names)return ENOMEM;
+		list->names=names;
+		f2fs_u32*inos=realloc(list->inos,capacity*sizeof(*inos));
+		if(!inos)return ENOMEM;
+		list->inos=inos,list->capacity=capacity;
+	}
+	memcpy(list->names[list->count],path,(size_t)n+1);
+	list->inos[list->count++]=ino;
+	return 0;
+}
+
+static void name_free(name_list*list){free(list->names),free(list->inos);*list=(name_list){0};}
+
+typedef struct walk_entry{const char*path;name_list*files,*dirs;}walk_entry;
+
+static int walk_entry_cb(void*arg,const f2fs_u8*name,f2fs_u32 length,f2fs_u32 ino,f2fs_u8 type,f2fs_u64 next){
+	walk_entry*walk=arg;
+	(void)next;
+	if(type==F2FS_FT_DIR)return name_add(walk->dirs,walk->path,name,length,ino);
+	if(type==F2FS_FT_REG_FILE&&length>5&&!strncasecmp((const char*)name+length-5,".vhdx",5))
+		return name_add(walk->files,walk->path,name,length,ino);
+	return 0;
+}
+
+/* Add the *.vhdx files under directory ino (named path) to files, depth levels down. */
+static int walk(struct f2fs_volume*vol,f2fs_u32 ino,const char*path,unsigned depth,name_list*files){
+	struct f2fs_inode_info dir;
+	name_list dirs={0};
+	walk_entry state={.path=path,.files=files,.dirs=&dirs};
+	f2fs_u64 pos=0;
+	int err=f2fs_inode_get(vol,ino,&dir);
+	if(err)return 0;                                    /* unreadable: skipped, not fatal */
+	if(f2fs_is_dir(&dir)&&!f2fs_inode_readable(&dir))err=f2fs_readdir(vol,&dir,&pos,walk_entry_cb,&state);
+	f2fs_inode_put(vol,&dir);
+	for(size_t i=0;!err&&depth&&i<dirs.count;i++)err=walk(vol,dirs.inos[i],dirs.names[i],depth-1,files);
+	name_free(&dirs);
+	return err==ENOMEM?ENOMEM:0;
+}
+
+/* The *.vhdx files under dir of the f2fs volume device, when it is one. */
+static int list_vhdx(const char*device,const char*dir,unsigned depth,name_list*files){
+	volume v={.fd=open(device,O_RDONLY)};
+	if(v.fd<0)return errno;
+	uint8_t*block=malloc(F2FS_BLKSIZE);
+	off_t end=lseek(v.fd,0,SEEK_END);
+	int err=0;
+	if(!block||end<(off_t)F2FS_BLKSIZE||pread(v.fd,block,F2FS_BLKSIZE,0)!=F2FS_BLKSIZE||!f2fs_probe(block))goto out;
+	v.bytes=(uint64_t)end;
+	struct f2fs_ops ops={.ctx=&v,.read=volume_read,.alloc=volume_alloc,.free=volume_free};
+	struct f2fs_volume vol;
+	if(f2fs_mount(&vol,&ops,v.bytes))goto out;
+	f2fs_u32 ino=vol.root_ino;
+	for(const char*path=dir;;){
+		struct f2fs_inode_info ii;
+		while(*path=='/')path++;
+		if(!*path)break;
+		const char*stop=strchr(path,'/');
+		size_t length=stop?(size_t)(stop-path):strlen(path);
+		f2fs_u8 type;
+		if(f2fs_inode_get(&vol,ino,&ii))goto unmount;
+		int missing=!f2fs_is_dir(&ii)||f2fs_lookup(&vol,&ii,(const f2fs_u8*)path,(f2fs_u32)length,&ino,&type);
+		f2fs_inode_put(&vol,&ii);
+		if(missing)goto unmount;
+		path+=length;
+	}
+	err=walk(&vol,ino,dir,depth,files);
+unmount:
+	f2fs_unmount(&vol);
+out:
+	free(block);
+	close(v.fd);
+	return err;
+}
+
+/* getdents64 record (the libc has no dirent.h) */
+typedef struct scan_dirent64{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];}scan_dirent64;
+
+static int scan(const char*dir,unsigned depth,const map_options*options){
+	static union{uint64_t alignment;char bytes[2048];}buffer;
+	unsigned mapped=0,failed=0;
+	ssize_t length;
+	int fd=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0){perror("/dev");return 1;}
+	while((length=getdents64(fd,buffer.bytes,sizeof(buffer.bytes)))>0)for(ssize_t offset=0;offset<length;){
+		scan_dirent64*entry=(scan_dirent64*)(buffer.bytes+offset);
+		char device[300];
+		struct stat st;
+		if(!entry->reclen)break;
+		offset+=entry->reclen;
+		/* a mapped disk holds NTFS and FAT, never the f2fs volume of another VHDX */
+		if(entry->name[0]=='.'||!strncmp(entry->name,"dm-",3))continue;
+		snprintf(device,sizeof(device),"/dev/%s",entry->name);
+		if(lstat(device,&st)||!S_ISBLK(st.st_mode))continue;
+		name_list files={0};
+		if(list_vhdx(device,dir,depth,&files)==0)for(size_t i=0;i<files.count;i++){
+			const char*file=files.names[i],*name=strrchr(file,'/');
+			char label[AUX_DM_NAME_MAX];
+			name=name?name+1:file;
+			size_t stem=strlen(name)-5;
+			snprintf(label,sizeof(label),"%.*s",(int)(stem<sizeof(label)-1?stem:sizeof(label)-1),name);
+			printf("vhdmap: %s: %s\n",device,file);
+			if(map_file(device,file,label,options))failed++;
+			else mapped++;
+		}
+		name_free(&files);
+	}
+	close(fd);
+	printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
+	return failed?1:0;
+}
+
+int main(int argc,char**argv){
+	static const struct option options[]={
+		{"scan",optional_argument,NULL,'s'},{"depth",required_argument,NULL,'d'},
+		{"dry-run",no_argument,NULL,'n'},{"label",required_argument,NULL,'l'},
+		{"writable",no_argument,NULL,'w'},{"verify",required_argument,NULL,'v'},
+		{"help",no_argument,NULL,'h'},{NULL,0,NULL,0},
+	};
+	map_options map={0};
+	const char*label="vhdx",*scan_dir=NULL;
+	unsigned depth=SCAN_DEFAULT_DEPTH;
+	int c;
+	while((c=getopt_long(argc,argv,"s::d:nl:wv:h",options,NULL))!=-1)switch(c){
+		case 's':scan_dir=optarg?optarg:SCAN_DEFAULT_DIR;break;
+		case 'd':depth=(unsigned)strtoul(optarg,NULL,0);break;
+		case 'n':map.dry=true;break;
+		case 'l':label=optarg;break;
+		case 'w':map.writable=true;break;
+		case 'v':map.samples=(unsigned)strtoul(optarg,NULL,0);break;
+		case 'h':usage();return 0;
+		default:usage();return 2;
+	}
+	if(scan_dir){
+		if(argc!=optind){usage();return 2;}
+		return scan(scan_dir,depth,&map);
+	}
+	if(argc-optind!=2){usage();return 2;}
+	return map_file(argv[optind],argv[optind+1],label,&map);
 }
