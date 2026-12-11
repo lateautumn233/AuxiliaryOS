@@ -38,6 +38,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/task.h>
 #include<kernel/task/signal.h>
+#include<probe-access.h>
 #include<kernel/core/irq.h>
 #include<irqflags.h>
 #include<kernel/task/syscall.h>
@@ -423,6 +424,23 @@ bool arm64_user_wfx_test(exception_type type,cpu_context*ctx){
 }
 #endif
 
+extern const char arm64_probe_read64_insn[],arm64_probe_write64_insn[],arm64_probe_recover[];
+uint64_t arm64_probe_last_esr,arm64_probe_last_far;
+
+/* A data abort on one of the probe instructions resumes at the probe's
+ * recovery return instead of being fatal. */
+static bool arm64_probe_fixup(exception_type type,cpu_context*ctx){
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	if((type&EXC_EL_MASK)==EXC_EL_LOW)return false;
+	if(((cpu->esr>>26)&0x3F)!=ESR_EC_CUR_EL_DATA_ABRT)return false;
+	if(cpu->elr!=(uint64_t)(uintptr_t)arm64_probe_read64_insn&&
+		cpu->elr!=(uint64_t)(uintptr_t)arm64_probe_write64_insn)return false;
+	arm64_probe_last_esr=cpu->esr;
+	arm64_probe_last_far=cpu->far;
+	cpu->elr=(uint64_t)(uintptr_t)arm64_probe_recover;
+	return true;
+}
+
 /*
  * Everything below the switch reads ESR and FAR, and the hardware only
  * updates those on a *synchronous* exception. The vector reads them
@@ -455,6 +473,7 @@ static syscall_result trap_dispatch(exception_type type,cpu_context*ctx){
 	 * current process, is resolved by mapping a page and retrying the
 	 * faulting instruction.
 	 */
+	if(arm64_probe_fixup(type,ctx))return SYSCALL_HANDLED;
 	if(mm_handle_fault(ctx))return SYSCALL_HANDLED;
 	// anything left that came from user mode kills the task, not the kernel
 	if(proc_user_fault(type,ctx))return SYSCALL_HANDLED;
