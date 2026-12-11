@@ -21,8 +21,9 @@
 #include "page-allocator-private.h"
 #include<kernel/mm/inventory.h>
 
-/* a kexec's boot banks plus the ranges its hotplug list needs */
-#define MM_HOTPLUG_MAX_RANGES 2048U
+/* a kexec's boot banks plus the ranges its hotplug list needs: a
+ * page-precise /memory hand-over from Android is about 1500 of them */
+#define MM_HOTPLUG_MAX_RANGES 4096U
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
 /*
  * Descriptors for about 7.5 GiB of hotplugged span: a kexec's hotplug list
@@ -56,6 +57,8 @@ typedef struct mm_page_section{
 static mm_page_section hotplug_sections[MM_HOTPLUG_MAX_RANGES];
 static page*boot_chunks[MM_HOTPLUG_MAX_RANGES];
 static unsigned hotplug_section_count;
+/* Sections [0, boot_section_count) are the boot ranges, sorted by address. */
+static unsigned boot_section_count;
 static unsigned int hotplug_registered_count;
 static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
@@ -87,12 +90,35 @@ static void*hotplug_zalloc(size_t size){
 	return buffer;
 }
 
+/* Index of the first boot section starting above @pfn (binary search). */
+static unsigned boot_section_after(uintn_t pfn){
+	unsigned lo=0,hi=boot_section_count;
+	while(lo<hi){
+		unsigned mid=lo+(hi-lo)/2;
+		if(hotplug_sections[mid].start_pfn<=pfn)lo=mid+1;
+		else hi=mid;
+	}
+	return lo;
+}
+
+/* The boot section holding @pfn, or NULL. Boot sections never go offline. */
+static mm_page_section*boot_section_for(uintn_t pfn){
+	unsigned i=boot_section_after(pfn);
+	mm_page_section*section;
+	if(!i)return NULL;
+	section=&hotplug_sections[i-1];
+	return pfn-section->start_pfn<section->range.page_count?section:NULL;
+}
+
 static page*hotplug_lookup_pfn(uintn_t pfn,bool include_transition){
 	unsigned count;
+	mm_page_section*boot;
 	if(boot_dense_metadata&&mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn)
 		return &mem_map[pfn-mem_map_start_pfn];
+	if((boot=boot_section_for(pfn)))
+		return hotplug_page(&boot->range,pfn-boot->start_pfn);
 	count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
-	for(unsigned i=0;i<count;i++){
+	for(unsigned i=boot_section_count;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
 		mm_page_hotplug*range=&section->range;
 		uint8_t state=__atomic_load_n(&section->state,__ATOMIC_ACQUIRE);
@@ -134,8 +160,12 @@ size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first){
 	size_t hole=limit;
 	if(boot_dense_metadata&&mem_map&&pfn<mem_map_start_pfn)
 		hole=MIN(hole,mem_map_start_pfn-pfn);
+	mm_page_section*boot=boot_section_for(pfn);
+	if(boot)return mm_page_hotplug_metadata_span(&boot->range,pfn-boot->start_pfn,limit,first);
+	unsigned next=boot_section_after(pfn);
+	if(next<boot_section_count)hole=MIN(hole,hotplug_sections[next].start_pfn-pfn);
 	unsigned count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
-	for(unsigned i=0;i<count;i++){
+	for(unsigned i=boot_section_count;i<count;i++){
 		mm_page_section*section=&hotplug_sections[i];
 		uint8_t state=__atomic_load_n(&section->state,__ATOMIC_ACQUIRE);
 		if(state!=MM_PAGE_SECTION_ONLINE&&state!=MM_PAGE_SECTION_ONLINING)continue;
@@ -398,6 +428,14 @@ static int boot_metadata_sparse(
 	mem_map_end_pfn=plan->end_pfn;
 	for(size_t i=0;i<count;i++)
 		__atomic_store_n(&hotplug_sections[i].state,MM_PAGE_SECTION_ONLINE,__ATOMIC_RELEASE);
+	/* The memory map is normalized, so the ranges come sorted; the binary
+	 * search needs that, fall back to the linear walk if it ever is not. */
+	boot_section_count=(unsigned)count;
+	for(size_t i=1;i<count;i++)if(hotplug_sections[i].start_pfn<
+		hotplug_sections[i-1].start_pfn+hotplug_sections[i-1].range.page_count){
+		boot_section_count=0;
+		break;
+	}
 	__atomic_store_n(&hotplug_section_count,(unsigned)count,__ATOMIC_RELEASE);
 	return 0;
 }

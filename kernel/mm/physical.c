@@ -185,7 +185,10 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 	static struct sweep_event events[MEM_MAP_MAX*2];
 	static memory_map out[MEM_MAP_MAX];
 	static bool active[MEM_MAP_MAX];
-	size_t i,e=0,count=0;
+	/* The open entries, so a segment looks at those only: almost never more
+	 * than two overlap, which keeps the sweep linear in a large map. */
+	static size_t open_list[MEM_MAP_MAX];
+	size_t i,e=0,count=0,open_count=0;
 	uint64_t prev_addr=0;
 	sweep_error=0;
 	if(unlikely(!ents||n==0))return 0;
@@ -229,9 +232,9 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 		if(addr>prev_addr){
 			size_t k,best=MEM_MAP_MAX;
 			unsigned best_pri=0;
-			for(k=0;k<n;k++){
+			for(size_t o=0;o<open_count;o++){
 				unsigned pri;
-				if(!active[k])continue;
+				k=open_list[o];
 				pri=mem_type_priority(ents[k].type);
 				/* Ordinary reservations cannot restore a no-map alias. */
 				if(ents[k].flags.bits.nomap)pri=mem_type_priority(MEM_RESERVED)+1U;
@@ -240,7 +243,7 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 				 * after another one that claims the same
 				 * ground overrides it.
 				 */
-				if(best==MEM_MAP_MAX||pri>=best_pri)
+				if(best==MEM_MAP_MAX||pri>best_pri||(pri==best_pri&&k>best))
 					best=k,best_pri=pri;
 			}
 			if(best!=MEM_MAP_MAX&&!emit(out,&count,cap,&ents[best],prev_addr,addr)){
@@ -250,7 +253,17 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 		}
 		// every event at this address, then move on
 		while(i<e&&events[i].addr==addr){
-			active[events[i].index]=events[i].open;
+			size_t k=events[i].index;
+			if(events[i].open&&!active[k]){
+				active[k]=true;
+				open_list[open_count++]=k;
+			}else if(!events[i].open&&active[k]){
+				active[k]=false;
+				for(size_t o=0;o<open_count;o++)if(open_list[o]==k){
+					open_list[o]=open_list[--open_count];
+					break;
+				}
+			}
 			i++;
 		}
 		prev_addr=addr;

@@ -17,11 +17,11 @@ typedef union memory_map_flags memory_map_flags;
  * a couple of dozen on small boards, while large firmware device trees can
  * expose well over 64 reserved and MMIO windows before the allocator exists.
  * The live map and normalization scratch remain static so map construction
- * never depends on the allocator that is built from it. 1024 entries: a
- * kexec from a running Android hands over its free RAM as several hundred
- * 2 MiB-granular ranges (about 190 KiB of static storage on 64-bit).
+ * never depends on the allocator that is built from it. 4096 entries: a
+ * kexec from a running Android hands over its free RAM at page precision,
+ * about 1500 ranges on a 16 GiB phone (under 1 MiB of static storage).
  */
-#define MEM_MAP_MAX 1024
+#define MEM_MAP_MAX 4096
 /*
  * Entries a bulk RAM import leaves free for what registers after it: device
  * windows probed later, reservations and the kernel. Measured on an SM8750
