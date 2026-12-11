@@ -57,5 +57,7 @@ extern int qcom_q6v5_prepare(qcom_q6v5*q6);
 extern int qcom_q6v5_unprepare(qcom_q6v5*q6);
 extern int qcom_q6v5_wait_for_start(qcom_q6v5*q6,uint64_t timeout_ms);
 extern int qcom_q6v5_request_stop(qcom_q6v5*q6,uint64_t timeout_ms);
+extern bool qcom_q6v5_left_running(qcom_q6v5*q6);
+extern int qcom_q6v5_stop_inherited(qcom_q6v5*q6,uint64_t timeout_ms);
 
 #endif

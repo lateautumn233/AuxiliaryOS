@@ -412,3 +412,27 @@ int qcom_q6v5_request_stop(qcom_q6v5*q6,uint64_t timeout_ms){
 	t=qcom_smem_state_update_bits(q6->stop_state,mask,0);
 	return r?:t;
 }
+
+bool qcom_q6v5_left_running(qcom_q6v5*q6){
+	bool level=false;
+	if(unlikely(!q6)||q6->legacy_gpio||!q6->irq_registered[Q6V5_IRQ_READY])return false;
+	if(irq_get_irqchip_state(q6->irq[Q6V5_IRQ_READY],IRQCHIP_STATE_LINE_LEVEL,&level)!=0)return false;
+	return level;
+}
+
+/*
+ * Ask a processor that the previous OS left running to stop, before this OS
+ * owns it in remoteproc terms; request_stop() refuses that by state.
+ */
+int qcom_q6v5_stop_inherited(qcom_q6v5*q6,uint64_t timeout_ms){
+	uint32_t mask;
+	int r,t;
+	if(unlikely(!q6||q6->legacy_gpio||!q6->stop_state||q6->stop_bit>=32U))return EINVAL;
+	__atomic_store_n(&q6->running,false,__ATOMIC_RELEASE);
+	completion_reinit(&q6->stop_done);
+	mask=(uint32_t)BIT(q6->stop_bit);
+	if((r=qcom_smem_state_update_bits(q6->stop_state,mask,mask))!=0)return r;
+	r=wait_for_completion_timeout(&q6->stop_done,timeout_ms);
+	t=qcom_smem_state_update_bits(q6->stop_state,mask,0);
+	return r?:t;
+}

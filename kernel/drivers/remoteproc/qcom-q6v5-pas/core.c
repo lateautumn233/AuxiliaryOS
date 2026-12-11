@@ -461,6 +461,33 @@ static int qcom_pas_check_boot_dependency(qcom_pas*pas){
 	return 0;
 }
 
+/*
+ * Android does not stop its DSPs before kexec, so the first load here may
+ * find the previous OS's image still running with its carveout locked by
+ * TZ; authenticating over it hangs.  Stop it like a crashed processor.
+ */
+static void qcom_pas_stop_inherited(qcom_pas*pas){
+	bool running;
+	int r;
+	if(pas->inherited_checked)return;
+	pas->inherited_checked=true;
+	running=pas->q6_initialized&&qcom_q6v5_left_running(&pas->q6v5);
+	if(!running){
+		dev_info(pas->dev,"PAS %u not running before load",pas->desc->pas_id);
+		return;
+	}
+	dev_info(pas->dev,"PAS %u left running by the previous OS, stopping it",pas->desc->pas_id);
+	if((r=qcom_q6v5_stop_inherited(&pas->q6v5,QCOM_PAS_STOP_TIMEOUT_MS))!=0)
+		dev_warn(pas->dev,"PAS %u stop handshake failed: %s",pas->desc->pas_id,strerror(r));
+	if((r=qcom_scm_pas_shutdown(pas->desc->pas_id))!=0)
+		dev_warn(pas->dev,"PAS %u shutdown failed: %s",pas->desc->pas_id,strerror(r));
+	if(pas->desc->dtb_pas_id&&(r=qcom_scm_pas_shutdown(pas->desc->dtb_pas_id))!=0)
+		dev_warn(pas->dev,"DTB PAS %u shutdown failed: %s",pas->desc->dtb_pas_id,strerror(r));
+	if(pas->desc->smem_host_id&&(r=qcom_smem_bust_hwspin_lock_by_host(pas->desc->smem_host_id))!=0)
+		dev_warn(pas->dev,"PAS %u SMEM lock release failed: %s",pas->desc->pas_id,strerror(r));
+	dev_info(pas->dev,"PAS %u previous image stopped",pas->desc->pas_id);
+}
+
 int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	qcom_pas*pas=rproc?rproc->private:NULL;
 	const firmware*dtb=NULL;
@@ -470,6 +497,7 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 		return EBUSY;
 	if((r=qcom_pas_lock_boot(pas))!=0)return r;
 	if((r=qcom_pas_check_boot_dependency(pas))!=0)goto unlock;
+	qcom_pas_stop_inherited(pas);
 	if((r=qcom_pas_map_memory(pas))!=0)goto unlock;
 	if(!pas->assigned_count&&(r=qcom_pas_assign_memory(pas))!=0)goto unlock;
 	pas->firmware=fw;

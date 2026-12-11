@@ -127,6 +127,7 @@ typedef struct qcom_pas{
 	bool supply_binding;
 	bool keep_proxy_regulators_on;
 	bool boot_lock_held;
+	bool inherited_checked;
 }qcom_pas;
 
 extern int qcom_pas_init_memory(qcom_pas*pas);
