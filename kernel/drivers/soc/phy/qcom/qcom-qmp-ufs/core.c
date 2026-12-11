@@ -159,6 +159,35 @@ void qmp_ufs_phy_exit(phy*lane){
 	reset_control_put(qmp->ufs_reset),qmp->ufs_reset=NULL;
 }
 
+/*
+ * Downstream SM8750 PHY power-collapse sets RX_INTERFACE_MODE bit 6 (TX
+ * pull-down) on every RX lane and clears it again on power-up. The PHY GDSC
+ * retains registers and neither the PHY nor the controller reset clears
+ * it, so after a kexec from Android the bit is still set: the link trains
+ * but HS traffic sees line resets, replay timeouts and PA_INIT errors.
+ */
+#define QMP_UFS_V7_RX_INTERFACE_MODE 0x1f0U
+#define QMP_UFS_RX_TX_PULL_DOWN BIT(6)
+static void qmp_ufs_release_tx_pull_down(qcom_qmp_ufs*qmp){
+	static const char*const compatibles[]={
+		"qcom,sm8750-qmp-ufs-phy","qcom,ufs-phy-qmp-v4-sun",
+		"qcom,kaanapali-qmp-ufs-phy","qcom,ufs-phy-qmp-v4-canoe",
+	};
+	bool v7=false;
+	for(unsigned i=0;i<ARRAY_SIZE(compatibles)&&!v7;i++)
+		v7=of_is_compatible(&qmp->dev->of,compatibles[i]);
+	if(!v7||qmp->legacy)return;
+	for(unsigned lane=0;lane<MIN(qmp->cfg->lanes,2U);lane++){
+		const qmp_ufs_block*rx=lane?&qmp->rx2:&qmp->rx;
+		uint32_t value;
+		if(!rx->base||rx->length<=QMP_UFS_V7_RX_INTERFACE_MODE)continue;
+		value=mmio_read32(rx->base+QMP_UFS_V7_RX_INTERFACE_MODE);
+		if(!(value&QMP_UFS_RX_TX_PULL_DOWN))continue;
+		mmio_write32(rx->base+QMP_UFS_V7_RX_INTERFACE_MODE,value&~QMP_UFS_RX_TX_PULL_DOWN);
+		dev_info(qmp->dev,"lane %u: released TX pull-down left by the previous OS",lane);
+	}
+}
+
 static int qmp_ufs_phy_power_on(phy*lane){
 	qcom_qmp_ufs*qmp=lane?lane->private:NULL;
 	const struct qmp_phy_cfg*cfg;
@@ -172,6 +201,7 @@ static int qmp_ufs_phy_power_on(phy*lane){
 	)return EINVAL;
 	if((r=qmp_ufs_enable_regulators(qmp))!=0)return r;
 	if((r=qmp_ufs_enable_clocks(qmp))!=0)goto fail_regulators;
+	qmp_ufs_release_tx_pull_down(qmp);
 	if((r=qmp_ufs_update(&qmp->pcs,cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],SW_PWRDN,SW_PWRDN))!=0)
 		goto fail_clocks;
 	if(qmp->ufs_reset&&(r=reset_control_assert(qmp->ufs_reset))!=0)goto fail_power;
