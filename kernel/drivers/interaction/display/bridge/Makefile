@@ -6,6 +6,7 @@ include $(if $(CONFIG_DISPLAY_BRIDGE_DW_MIPI_DSI2),$(TOPDIR)/kernel/drivers/inte
 target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_SIMPLE),$(O)/kernel/drivers/interaction/display/bridge/simple-bridge.c.o)
 target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_DW_HDMI),$(O)/kernel/drivers/interaction/display/bridge/dw-hdmi-bridge.c.o)
 target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_SII9022),$(O)/kernel/drivers/interaction/display/bridge/sii9022.c.o)
+target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_NOVATEK_VIS),$(O)/kernel/drivers/interaction/display/bridge/novatek-vis.c.o)
 target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_DW_HDMI_QP),$(target-kernel-drivers-interaction-display-bridge-dw-hdmi-qp-bridge))
 target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_DW_DP),$(target-kernel-drivers-interaction-display-bridge-dw-dp-bridge))
 target-kernel-drivers-interaction-display-bridge += $(if $(CONFIG_DISPLAY_BRIDGE_ANALOGIX_DP),$(target-kernel-drivers-interaction-display-bridge-analogix-dp-bridge))

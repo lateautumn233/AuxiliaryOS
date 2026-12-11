@@ -3,6 +3,7 @@
 
 #define TAG "qcom-dsi"
 #include"qcom-dsi-host.h"
+#include"../../bridge/novatek-vis.h"
 #include<errno.h>
 #include<limits.h>
 #include<kernel/core/driver.h>
@@ -169,6 +170,8 @@ static int qcom_dsi_probe(device *dev)
 	d->sync_dual = dsi_property_present(&dev->of, "qcom,sync-dual-dsi");
 	if ((d->bond_master || d->sync_dual) && !d->bonded)
 		return EINVAL;
+	if (!novatek_vis_display_ready(of_node_get_fdt(&dev->of)))
+		return EPROBE_DEFER;
 	if(d->variant->downstream&&(r=dsi_downstream_resolve(d))!=0){
 		if(r!=ENODEV&&r!=EPROBE_DEFER)
 			dev_err(dev,"cannot resolve the downstream display: %s",strerror(r));

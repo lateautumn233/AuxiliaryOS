@@ -130,6 +130,14 @@ config DISPLAY_BRIDGE_SII9022
 	  it available for test and development trees. This avoids unrelated
 	  bridge code in reduced platform images.
 
+config DISPLAY_BRIDGE_NOVATEK_VIS
+	bool "Novatek VIS display bypass bridge"
+	depends on DISPLAY_BRIDGE_HARDWARE
+	default y if FULL
+	help
+	  Enable Analog Bypass power-sequencing support for Novatek VIS display
+	  co-processors connected over SPI ahead of MIPI DSI panels.
+
 config DISPLAY_MSM
 	bool "Qualcomm display controllers"
 	depends on ARM || ARM64
