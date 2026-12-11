@@ -63,7 +63,9 @@ void smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid)
 {
 	uint32_t value = SMMU_S2CR_TYPE_BYPASS | smmu_s2cr_shareability(hw);
 
-	if (hw->qcom_bypass_quirk)
+	if (hw->hyp_mediated)
+		value = SMMU_S2CR_TYPE_FAULT;
+	else if (hw->qcom_bypass_quirk)
 		value = hw->bypass_context_bank | smmu_s2cr_shareability(hw);
 	if (hw->extended_ids && valid)
 		value |= SMMU_S2CR_EXIDVALID;

@@ -10,6 +10,7 @@
 #ifdef CONFIG_FULL_SELFTEST
 #include<kernel/tests/selftest.h>
 #endif
+#include<kernel/core/cmdline.h>
 
 static const arm_smmu_profile profile_v1 = {
 	.version = ARM_SMMU_V1, .s2cr_shcfg = true,
@@ -729,12 +730,15 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	hw->streams = zalloc(sizeof(*hw->streams) * hw->num_mapping_groups);
 	if (unlikely(!hw->streams))
 		return ENOMEM;
-	if (!hw->skip_init) {
+	if (hw->hyp_mediated)
+		dev_info(hw->dev, "hypervisor-mediated SMMU: no stage-2 bypass, unused streams fault");
+	if (!hw->skip_init && !hw->hyp_mediated) {
 		r = smmu_qcom_configure_bypass(hw);
 		if (r)
 			return r;
 	}
-	preserved = smmu_preserve_firmware_streams(hw);
+	/* Under Gunyah the previous OS's matches point at its own context banks: drop them all. */
+	preserved = (hw->hyp_mediated && !hw->skip_init) ? 0 : smmu_preserve_firmware_streams(hw);
 	if (!hw->skip_init && !preserved) {
 		hw->extended_ids = hw->extended_ids_supported;
 		hw->streamid_mask = hw->extended_ids ? UINT16_MAX : legacy_id_mask;
@@ -772,6 +776,7 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	scr0=smmu_read(hw,SMMU_GR0_SCR0);
 	scr0|=SMMU_SCR0_GFRE|SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE;
 	scr0&=~(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG);
+	if(hw->hyp_mediated)scr0|=SMMU_SCR0_USFCFG;
 	if(hw->vmid16)scr0|=SMMU_SCR0_VMID16EN;
 	scr0 &= ~SMMU_SCR0_EXIDENABLE;
 	if (hw->extended_ids)
@@ -1512,6 +1517,11 @@ static int smmu_handoff_selftest(void)
 REGISTER_DRIVER_SELFTEST(arm_smmu_handoff, "arm-smmu-handoff", "ARM SMMU stream handoff modes",
 	smmu_handoff_selftest, SELFTEST_EXPLICIT);
 #endif
+static bool arm_smmu_handoff;
+REGISTER_CMDLINE(arm_smmu_handoff){
+	.key="arm_smmu.handoff=",.type=cmd_cb_bool,
+	.target.boolean=&arm_smmu_handoff,.val_len=sizeof(arm_smmu_handoff),
+};
 
 static int arm_smmu_probe(device*dev){
 	arm_smmu_hw*hw;
@@ -1529,6 +1539,15 @@ static int arm_smmu_probe(device*dev){
 	hw->size=(size_t)dev->res->length;
 	tree=device_get_fdt(dev);
 	hw->skip_init=tree&&fdt_getprop(tree,dev->of.node,"qcom,skip-init",NULL)!=NULL;
+	hw->hyp_mediated=tree&&hw->profile->qcom&&
+		fdt_node_offset_by_compatible(tree,-1,"qcom,gunyah-hypervisor")>=0;
+	/*
+	 * After a kexec the previous OS's bus masters may still be running
+	 * through its stream mappings; faulting them wedges the SoC within
+	 * milliseconds. arm_smmu.handoff=1 keeps every mapping and context
+	 * bank we do not claim, as qcom,skip-init does.
+	 */
+	if(hw->hyp_mediated&&arm_smmu_handoff)hw->skip_init=true;
 	hw->three_level=tree&&fdt_getprop(tree,dev->of.node,"qcom,use-3-lvl-tables",NULL)!=NULL;
 	hw->disable_atos=tree&&fdt_getprop(tree,dev->of.node,"qcom,disable-atos",NULL)!=NULL;
 	mutex_init(&hw->lock,"arm-smmu");

@@ -311,6 +311,13 @@ struct arm_smmu_hw{
 	bool extended_ids;
 	bool vmid16;
 	bool qcom_bypass_quirk;
+	/*
+	 * Qualcomm SMMU whose global space a hypervisor (Gunyah) traps and
+	 * emulates: it rejects stage-2 bypass (S2CR bypass or a bypass context
+	 * bank) with an external abort, so behave like the msm driver with
+	 * disable_bypass: unused streams fault, unmatched streams fault.
+	 */
+	bool hyp_mediated;
 	bool skip_init;
 	bool three_level;
 	bool disable_atos;
