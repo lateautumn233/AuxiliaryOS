@@ -178,28 +178,40 @@ static int qcom_ice_wait_bist(qcom_ice*ice){
 	return 0;
 }
 
-static int qcom_ice_hwkm_init(qcom_ice*ice){
+/*
+ * Leave legacy key mode before the self-test is checked.  Nothing in the
+ * HWKM block is touched yet: as in the vendor driver, the first HWKM access
+ * waits for ICE BIST, and on SM8750 reading HWKM registers any earlier
+ * stalls the bus (a kexec from Android hung here).
+ */
+static void qcom_ice_hwkm_prepare(qcom_ice*ice){
 	uint32_t value;
-	if(!ice->use_hwkm)return 0;
-	ice->hwkm_initialized=false;
-	if(ice->wrapped_retained)return EBUSY;
-	if(!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH))return ERANGE;
-	ice->hwkm_ip_version=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_VERSION);
-	if(ice->hwkm_version!=QCOM_ICE_HWKM_V2||ice->hwkm_ip_version>>24!=2U)return ENOTSUP;
-	dev_debug(ice->dev,"HWKM IPCAT_VERSION=%#x translation_offset=%u",ice->hwkm_ip_version,
-		ice->hwkm_ip_version>>16==0x0200U?10U:0U);
+	if(!ice->use_hwkm)return;
 	if(ice->hwkm_version==QCOM_ICE_HWKM_V2){
 		value=qcom_ice_read(ice,QCOM_ICE_REG_CONTROL)&~QCOM_ICE_LEGACY_MODE_ENABLED;
 		qcom_ice_write(ice,QCOM_ICE_REG_CONTROL,value);
 	}else if(ice->hwkm_version==QCOM_ICE_HWKM_V1){
 		value=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_TZ_KM_CTL)&~QCOM_ICE_HWKM_V1_LEGACY_MODE;
 		qcom_ice_write(ice,QCOM_ICE_REG_HWKM_TZ_KM_CTL,value);
-	}else return ENOTSUP;
+	}
+}
+
+/* After BIST passed: configure HWKM, then read its version for slot translation. */
+static int qcom_ice_hwkm_init(qcom_ice*ice){
+	if(!ice->use_hwkm)return 0;
+	ice->hwkm_initialized=false;
+	if(ice->wrapped_retained)return EBUSY;
+	if(!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH))return ERANGE;
+	if(ice->hwkm_version!=QCOM_ICE_HWKM_V2&&ice->hwkm_version!=QCOM_ICE_HWKM_V1)return ENOTSUP;
 	qcom_ice_write(ice,QCOM_ICE_REG_HWKM_TZ_KM_CTL,QCOM_ICE_HWKM_DISABLE_CRC_CHECKS);
 	for(unsigned i=0;i<QCOM_ICE_REG_HWKM_BBAC_COUNT;i++)
 		qcom_ice_write(ice,QCOM_ICE_REG_HWKM_BBAC0+i*sizeof(uint32_t),UINT32_MAX);
 	qcom_ice_write(ice,QCOM_ICE_REG_HWKM_IRQ_STATUS,QCOM_ICE_HWKM_CLEAR_RESPONSE_FIFO);
 	mem_barrier();
+	ice->hwkm_ip_version=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_VERSION);
+	if(ice->hwkm_version==QCOM_ICE_HWKM_V2&&ice->hwkm_ip_version>>24!=2U)return ENOTSUP;
+	dev_debug(ice->dev,"HWKM IPCAT_VERSION=%#x translation_offset=%u",ice->hwkm_ip_version,
+		ice->hwkm_ip_version>>16==0x0200U?10U:0U);
 	return 0;
 }
 
@@ -218,7 +230,8 @@ int qcom_ice_enable(qcom_ice*ice){
 	qcom_ice_write(ice,QCOM_ICE_REG_ADVANCED_CONTROL,value);
 	(void)qcom_ice_read(ice,QCOM_ICE_REG_ADVANCED_CONTROL);
 	usleep(5);
-	if((r=qcom_ice_hwkm_init(ice))==0)r=qcom_ice_wait_bist(ice);
+	qcom_ice_hwkm_prepare(ice);
+	if((r=qcom_ice_wait_bist(ice))==0)r=qcom_ice_hwkm_init(ice);
 	if(!r&&ice->use_hwkm)ice->hwkm_initialized=true;
 	if(r&&!was_enabled){
 		qcom_ice_disable_clocks(ice);
@@ -234,7 +247,8 @@ int qcom_ice_resume(qcom_ice*ice){
 	if(unlikely(!ice->hardware_supported))return ENOTSUP;
 	was_enabled=ice->clocks_enabled;
 	if((r=qcom_ice_enable_clocks(ice))!=0)return r;
-	if((r=qcom_ice_hwkm_init(ice))==0)r=qcom_ice_wait_bist(ice);
+	qcom_ice_hwkm_prepare(ice);
+	if((r=qcom_ice_wait_bist(ice))==0)r=qcom_ice_hwkm_init(ice);
 	if(!r&&ice->use_hwkm)ice->hwkm_initialized=true;
 	if(r&&!was_enabled){
 		qcom_ice_disable_clocks(ice);
