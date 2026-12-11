@@ -95,6 +95,10 @@ int qcom_pas_unassign_memory(qcom_pas*pas){
 	if(!pas)return 0;
 	while(pas->assigned_count){
 		unsigned index=pas->assigned_count-1U;
+		if(!pas->region_assign_owners[index]){
+			pas->assigned_count--;
+			continue;
+		}
 		r=qcom_scm_assign_mem(
 			pas->region_assign_phys[index],
 			pas->region_assign_size[index],
@@ -136,6 +140,16 @@ int qcom_pas_assign_memory(qcom_pas*pas){
 			permissions,
 			count
 		);
+		if(r&&pas->desc->region_assign_shared){
+			/*
+			 * After kexec the previous OS's PAS/ipclite drivers have already
+			 * shared this region with an owner set we cannot know; leave it as
+			 * it is and never hand it back (owners 0).
+			 */
+			dev_info(pas->dev,"memory-region %u already shared by the previous OS (%s), keeping it",index,strerror(r));
+			pas->region_assign_owners[index]=0;
+			r=0;
+		}
 		if(r)goto fail;
 		pas->assigned_count++;
 	}
