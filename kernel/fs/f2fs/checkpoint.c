@@ -237,11 +237,16 @@ int f2fs_load_checkpoint(optical_super*super){
 	cp_size=(size_t)(volume->cp_payload+1U)*F2FS_BLOCK_SIZE;
 	if(optical_option(super->mount_options,"clean_checkpoint")){
 		uint32_t flags1=cp1?optical_le32(cp1+132):0U,flags2=cp2?optical_le32(cp2+132):0U;
+		/* allow_mounted: a read-only look at a volume another OS has mounted,
+		 * whose checkpoint lacks UMOUNT and may list orphans. */
+		bool allow_mounted=optical_option(super->mount_options,"allow_mounted");
+		uint32_t supported=F2FS_CP_SUPPORTED_FLAGS|(allow_mounted?F2FS_CP_ORPHAN_PRESENT:0U);
+		uint32_t need=allow_mounted?0U:F2FS_CP_UMOUNT;
 		if(r1||r2||(flags1&~F2FS_CP_KNOWN_FLAGS)||(flags2&~F2FS_CP_KNOWN_FLAGS)||
-			!(flags1&F2FS_CP_UMOUNT)||!(flags2&F2FS_CP_UMOUNT)||
-			(flags1&F2FS_CP_KNOWN_FLAGS&~F2FS_CP_SUPPORTED_FLAGS)||
-			(flags2&F2FS_CP_KNOWN_FLAGS&~F2FS_CP_SUPPORTED_FLAGS)){
-			log_error("metadata f2fs reject field=ckpt_flags value=%#x,%#x",flags1,flags2);
+			(flags1&need)!=need||(flags2&need)!=need||
+			(flags1&F2FS_CP_KNOWN_FLAGS&~supported)||
+			(flags2&F2FS_CP_KNOWN_FLAGS&~supported)){
+			log_error("metadata f2fs reject field=ckpt_flags value=%#x,%#x allow_mounted=%u",flags1,flags2,allow_mounted);
 			f2fs_free(cp1,cp_size);f2fs_free(cp2,cp_size);
 			return ((flags1|flags2)&~F2FS_CP_KNOWN_FLAGS)?ENOTSUP:EUCLEAN;
 		}

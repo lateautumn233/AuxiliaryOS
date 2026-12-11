@@ -3,6 +3,8 @@
 #define TAG "f2fs"
 #include"f2fs.h"
 #include "resize.h"
+#include<kernel/core/cmdline.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/crypt/crypto.h>
@@ -18,6 +20,14 @@ static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
 	}
 	out[at]=0;
 }
+
+static bool f2fs_allow_mounted_checkpoint;
+REGISTER_CMDLINE(f2fs_allow_mounted_checkpoint){
+	.key="f2fs.allow_mounted_checkpoint",
+	.type=cmd_cb_bool,
+	.target.boolean=&f2fs_allow_mounted_checkpoint,
+	.val_len=sizeof(f2fs_allow_mounted_checkpoint),
+};
 
 static int f2fs_super_valid(const uint8_t*raw){
 	uint32_t feature,checksum;
@@ -409,7 +419,8 @@ int f2fs_readonly_probe(gendisk*disk){
 	int r=ENOMEM,cleanup;
 	if(!fs||!root)goto out;
 	fs->source=disk,fs->drv=&f2fs_driver,fs->anonymous=true,fs->mount_flags=MS_RDONLY;
-	memcpy(fs->mount_options,"ro,clean_checkpoint",sizeof("ro,clean_checkpoint"));
+	const char*opts=f2fs_allow_mounted_checkpoint?"ro,clean_checkpoint,allow_mounted":"ro,clean_checkpoint";
+	strlcpy(fs->mount_options,opts,sizeof(fs->mount_options));
 	r=f2fs_mount(fs,root);
 	log_info("strict metadata mount r=%d",r);
 	if(!r){
