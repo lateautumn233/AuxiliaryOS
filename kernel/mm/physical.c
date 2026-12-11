@@ -847,6 +847,8 @@ void mm_phy_init(void){
 	mm_reserve_boot_initrd();
 	mm_fdt_alloc_reserved_memory();
 	ramoops_reserve_live();
+	/* kexec hand-over: probe the pages the previous OS kept out (every reservation is in by now) */
+	mm_fmreclaim_early();
 	mm_print_phy_map();
 	PANIC_IF(
 		mm_get_phy_type_size(MEM_AVAILABLE)<MIN_MEMORY,

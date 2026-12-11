@@ -21,6 +21,7 @@ target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-fp.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/exception.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/probe-access.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/fmreclaim.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/udisasm.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/timer.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/setup.c.o

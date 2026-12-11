@@ -158,6 +158,9 @@ extern int mm_check_boot_initrd(uintn_t base,size_t len);
 extern bool mm_phy_range_nomap(uintn_t base,size_t len);
 extern bool mm_fdt_range_nomap(uintn_t base,size_t len);
 extern int mm_unmap_virt(uintn_t virt,size_t len);
+/* kexec hand-over reclaim: end of mm_phy_init(), right after mm_mem_init() */
+extern void mm_fmreclaim_early(void);
+extern void mm_fmreclaim_hold(void);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
