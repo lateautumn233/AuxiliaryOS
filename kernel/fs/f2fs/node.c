@@ -41,17 +41,9 @@ static bool f2fs_inode_encrypted(optical_super*super,const uint8_t*raw,uint16_t 
 	return encrypted;
 }
 
-static int f2fs_strict_root(optical_super*super,const uint8_t*raw,uint32_t nid,uint32_t xattr){
-	size_t offset=F2FS_INODE_ADDR_OFFSET+(F2FS_DEF_ADDRS_PER_INODE-xattr)*4U;
-	size_t size=(size_t)xattr*4U,at=24U;
-	const uint8_t*p=raw+offset;
-	if(!optical_option(super->mount_options,"clean_checkpoint"))return 0;
-	if(nid!=f2fs_volume_of(super)->root_ino||!S_ISDIR(optical_le16(raw)))return EPERM;
-	if(raw[2]&4U)return ENOKEY;
-	/* An external attribute node is outside this bounded root probe. */
-	if(optical_le32(raw+76))return ENOTSUP;
-	if(!xattr)return 0;
-	if(offset>F2FS_INODE_NID_OFFSET||size>F2FS_INODE_NID_OFFSET-offset||size<28U)return EINVAL;
+static int f2fs_strict_xattr_check(const uint8_t*p,size_t size){
+	size_t at=24U;
+	if(size<28U)return EINVAL;
 	if(!optical_le32(p)){
 		for(size_t i=0;i<size;i++)if(p[i])return EINVAL;
 		return 0;
@@ -65,6 +57,29 @@ static int f2fs_strict_root(optical_super*super,const uint8_t*raw,uint32_t nid,u
 		at+=(length+3U)&~3U;
 	}
 	return EINVAL;
+}
+
+static int f2fs_strict_root(optical_super*super,const uint8_t*raw,uint32_t nid,uint32_t xattr){
+	size_t offset=F2FS_INODE_ADDR_OFFSET+(F2FS_DEF_ADDRS_PER_INODE-xattr)*4U;
+	size_t size=(size_t)xattr*4U;
+	uint32_t xnid=optical_le32(raw+76);
+	int r=0;
+	if(!optical_option(super->mount_options,"clean_checkpoint"))return 0;
+	if(nid!=f2fs_volume_of(super)->root_ino||!S_ISDIR(optical_le16(raw)))return EPERM;
+	if(raw[2]&4U)return ENOKEY;
+	if(xattr){
+		if(offset>F2FS_INODE_NID_OFFSET||size>F2FS_INODE_NID_OFFSET-offset)return EINVAL;
+		if((r=f2fs_strict_xattr_check(raw+offset,size)))return r;
+	}
+	if(xnid){
+		uint8_t*block=malloc(F2FS_BLOCK_SIZE);
+		if(!block)return ENOMEM;
+		if(f2fs_node_read(super,xnid,block))r=ENOTSUP;
+		else if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=nid)r=EIO;
+		else r=f2fs_strict_xattr_check(block,F2FS_NODE_FOOTER_OFFSET);
+		f2fs_free(block,F2FS_BLOCK_SIZE);
+	}
+	return r;
 }
 
 static int f2fs_inode_checksum(optical_super*super,const uint8_t*raw){
