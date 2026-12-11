@@ -15,6 +15,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/soc/watchdog.h>
 #include<smccc.h>
+#include<kernel/core/cmdline.h>
 #include"gunyah-wdt-internal.h"
 
 #define GUNYAH_WDT_CALL(func) ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,(func))
@@ -42,6 +43,14 @@ static const char*gunyah_wdt_call_name(uint32_t func,uint32_t arg1){
 	if(func==GUNYAH_WDT_STATUS)return "status";
 	return "unknown";
 }
+
+static bool gunyah_wdt_disabled;
+
+/* gunyah_wdt.disable=1: leave the hypervisor watchdog as the previous OS left it (kexec diagnostics). */
+REGISTER_CMDLINE(gunyah_wdt_disable){
+	.key="gunyah_wdt.disable=",.type=cmd_cb_bool,
+	.target.boolean=&gunyah_wdt_disabled,.val_len=sizeof(gunyah_wdt_disabled),
+};
 
 static int gunyah_wdt_call(uint32_t func,uint32_t arg1,uint32_t arg2,arm_smccc_res*res){
 	arm_smccc_res local;
@@ -168,6 +177,10 @@ int gunyah_watchdog_register(device*dev){
 	gunyah_watchdog_report("status",0,gunyah_wdt_state);
 	log_debug("Gunyah watchdog found, %"FMT_U64" ms since the last ping; effective state %s",
 		(uint64_t)res.a2,gunyah_watchdog_state_name(gunyah_wdt_state));
+	if(gunyah_wdt_disabled){
+		log_warn("gunyah-wdt: disabled on the command line, not taking over");
+		return 0;
+	}
 	gunyah_wdt=(watchdog_device){
 		.name="gunyah-wdt",
 		.dev=dev,
