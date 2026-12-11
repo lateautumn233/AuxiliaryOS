@@ -227,7 +227,7 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 		number(&body,5,1);number(&body,0,34);number(&body,0,m->failure==BAD_BEGIN?0:TEST_HANDLE);
 		if(m->failure==BAD_HANDLE){memset(body.data+4,0,8);body.data[11]=1;}
 	}else if(command==QCOM_KEYMINT_UPDATE){
-		uint8_t plain[QCOM_KEYMINT_PLAIN_SIZE];
+		uint8_t plain[254];
 		memset(plain,0x5a,sizeof(plain));
 		number(&body,5,m->failure==BAD_UPDATE?3:2);number(&body,0,36);
 		blob(&body,plain,sizeof(plain)-(m->failure==SHORT_OUTPUT?1U:0U));

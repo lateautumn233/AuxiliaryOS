@@ -67,7 +67,7 @@ static int read_directory(file*directory,bool decrypt,bool require_ro,qcom_keymi
 	if(r)goto out;
 	if(decrypt){
 		r=read_file(directory,"encrypted_key",input->encrypted,sizeof(input->encrypted),&input->encrypted_size,&guards[2]);
-		if(r||input->encrypted_size!=sizeof(input->encrypted)){if(!r)r=EINVAL;goto out;}
+		if(r||!QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size)){if(!r)r=EINVAL;goto out;}
 	}
 	discardable=malloc(16384);
 	if(!discardable){r=ENOMEM;goto out;}

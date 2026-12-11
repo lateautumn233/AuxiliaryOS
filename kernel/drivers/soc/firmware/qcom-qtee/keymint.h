@@ -12,6 +12,16 @@
 #define QCOM_KEYMINT_FINISH 0x3112U
 #define QCOM_KEYMINT_ABORT 0x2113U
 #define QCOM_KEYMINT_CONVERT 0x311dU
+/*
+ * vold's encrypted_key is a 12-byte GCM nonce, the ciphertext and a 16-byte
+ * tag; the plaintext is a KeyMint storage key blob whose size depends on the
+ * device (254 bytes on the first target, 250 on warsaw).
+ */
+#define QCOM_KEYMINT_GCM_OVERHEAD 28U
+#define QCOM_KEYMINT_ENCRYPTED_MAX 512U
+#define QCOM_KEYMINT_PLAIN_MAX (QCOM_KEYMINT_ENCRYPTED_MAX-QCOM_KEYMINT_GCM_OVERHEAD)
+#define QCOM_KEYMINT_ENCRYPTED_VALID(n) ((n)>QCOM_KEYMINT_GCM_OVERHEAD&&(n)<=QCOM_KEYMINT_ENCRYPTED_MAX)
+/* The first target's sizes, kept for fixtures. */
 #define QCOM_KEYMINT_ENCRYPTED_SIZE 282U
 #define QCOM_KEYMINT_PLAIN_SIZE 254U
 #define QCOM_KEYMINT_EPHEMERAL_SIZE 100U
@@ -21,7 +31,7 @@
 typedef struct qcom_keymint_input{
 	uint32_t os_version,os_patch,vendor_patch;
 	uint8_t blob[QCOM_KEYMINT_LIMIT],appid[64];
-	uint8_t encrypted[QCOM_KEYMINT_ENCRYPTED_SIZE];
+	uint8_t encrypted[QCOM_KEYMINT_ENCRYPTED_MAX];
 	size_t blob_size,encrypted_size;
 	bool decrypt,convert,configure;
 	bool*conversion_attempted;
@@ -46,7 +56,7 @@ typedef struct qcom_keymint_policy{
 
 typedef struct qcom_keymint_operation{
 	uint8_t request[QCOM_KEYMINT_LIMIT],response[QCOM_KEYMINT_LIMIT];
-	uint8_t plaintext[QCOM_KEYMINT_PLAIN_SIZE];
+	uint8_t plaintext[QCOM_KEYMINT_PLAIN_MAX];
 	uint64_t handle;
 	size_t plaintext_size;
 }qcom_keymint_operation;
