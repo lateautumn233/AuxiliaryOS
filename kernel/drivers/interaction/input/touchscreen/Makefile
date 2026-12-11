@@ -6,3 +6,4 @@ target-kernel-drivers-interaction-input-touchscreen += $(O)/kernel/drivers/inter
 target-kernel-drivers-interaction-input-touchscreen += $(O)/kernel/drivers/interaction/input/touchscreen/atmel-mxt.c.o
 target-kernel-drivers-interaction-input-touchscreen += $(O)/kernel/drivers/interaction/input/touchscreen/st-fts.c.o
 target-kernel-drivers-interaction-input-touchscreen += $(O)/kernel/drivers/interaction/input/touchscreen/synaptics-rmi4.c.o
+target-kernel-drivers-interaction-input-touchscreen += $(O)/kernel/drivers/interaction/input/touchscreen/goodix-berlin.c.o
