@@ -25,7 +25,8 @@ struct qcom_qtee_pool{
 	ram_object objects[QCOM_QTEE_OBJECT_LIMIT];
 };
 
-static uint32_t next_object=1;
+/* Start above low sequential IDs that a previous OS may leave in QTEE across kexec. */
+static uint32_t next_object=0x100001U;
 
 static uint32_t object_id(void){
 	uint32_t id=__atomic_load_n(&next_object,__ATOMIC_RELAXED);
