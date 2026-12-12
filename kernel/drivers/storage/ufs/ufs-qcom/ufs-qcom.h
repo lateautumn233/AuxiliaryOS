@@ -334,6 +334,8 @@ typedef struct qcom_ufs_bw{
 	uint32_t cfg;
 }qcom_ufs_bw;
 
+#define QCOM_UFS_READONLY_MAX_FBE_KEYS   3U
+
 typedef struct qcom_ufs{
 	device*dev;
 	const qcom_ufs_cfg*cfg;
@@ -382,6 +384,12 @@ typedef struct qcom_ufs{
 	scsi_host*host;
 	blk_readonly_policy readonly;
 	const blk_crypto_key*readonly_key;
+	const blk_crypto_key*readonly_fbe_keys[QCOM_UFS_READONLY_MAX_FBE_KEYS];
+	unsigned readonly_fbe_slots[QCOM_UFS_READONLY_MAX_FBE_KEYS];
+	bool readonly_fbe_programmed[QCOM_UFS_READONLY_MAX_FBE_KEYS];
+	bool readonly_fbe_cleared[QCOM_UFS_READONLY_MAX_FBE_KEYS];
+	unsigned readonly_fbe_count;
+	bool readonly_slot0_programmed,readonly_slot0_cleared;
 	uint64_t readonly_start,readonly_sectors;
 	unsigned readonly_lun,readonly_block_size;
 	unsigned readonly_programs,readonly_clears;

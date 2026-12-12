@@ -11,9 +11,23 @@ static int qcom_ufs_crypto_program(
 	qcom_ufs*q=profile?profile->private:NULL;
 	int r;
 	if(q&&q->readonly.enabled){
+		bool allowed=false;
 		if((r=mutex_lock(&q->host->lock)))return r;
-		if(!q->readonly_bound||q->readonly_finished||key!=q->readonly_key||slot||
-			q->readonly_programs||blk_readonly_stopped(&q->readonly)){
+		/* Slot 0 holds the metadata key; slots 1.. hold bound FBE content keys.
+		 * Each (key,slot) may be programmed once while bound and not finished. */
+		if(q->readonly_bound&&!q->readonly_finished&&!blk_readonly_stopped(&q->readonly)){
+			if(!slot&&key==q->readonly_key&&!q->readonly_slot0_programmed){
+				q->readonly_slot0_programmed=true;
+				allowed=true;
+			}else for(unsigned i=0;i<q->readonly_fbe_count;i++)
+				if(key==q->readonly_fbe_keys[i]&&slot==q->readonly_fbe_slots[i]&&
+					!q->readonly_fbe_programmed[i]){
+					q->readonly_fbe_programmed[i]=true;
+					allowed=true;
+					break;
+				}
+		}
+		if(!allowed){
 			mutex_unlock(&q->host->lock);
 			return blk_readonly_refuse(&q->readonly);
 		}
@@ -33,15 +47,30 @@ int qcom_ufs_crypto_evict(
 	qcom_ufs*q=profile?profile->private:NULL;
 	int r;
 	if(q&&q->readonly.enabled){
+		bool allowed=false,metadata=false;
+		unsigned fbe_idx=0;
 		if((r=mutex_lock(&q->host->lock)))return r;
-		if(!q->readonly_bound||key!=q->readonly_key||slot||q->readonly_programs!=1||
-			q->readonly_clears||q->readonly_evict_error){
+		/* Refuse before consuming anything while the hardware is busy or wedged. */
+		if(!q->readonly_bound||q->readonly_evict_error||q->mcq_inflight||q->readonly_pending||
+			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
 			mutex_unlock(&q->host->lock);return EBUSY;
 		}
-		if(q->mcq_inflight||q->readonly_pending||
-			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))r=EBUSY;
-		else r=q->ice?qcom_ice_evict_key(q->ice,slot):ENODEV;
-		if(!r)q->readonly_clears++;
+		/* The metadata slot or a bound FBE slot, each evicted once after it was
+		 * programmed; the total clear count still gates readonly_finish. */
+		if(!slot&&key==q->readonly_key&&q->readonly_slot0_programmed&&!q->readonly_slot0_cleared)
+			allowed=true,metadata=true;
+		else for(unsigned i=0;i<q->readonly_fbe_count;i++)
+			if(key==q->readonly_fbe_keys[i]&&slot==q->readonly_fbe_slots[i]&&
+				q->readonly_fbe_programmed[i]&&!q->readonly_fbe_cleared[i]){
+				allowed=true;fbe_idx=i;break;
+			}
+		if(!allowed){mutex_unlock(&q->host->lock);return EBUSY;}
+		r=q->ice?qcom_ice_evict_key(q->ice,slot):ENODEV;
+		if(!r){
+			q->readonly_clears++;
+			if(metadata)q->readonly_slot0_cleared=true;
+			else q->readonly_fbe_cleared[fbe_idx]=true;
+		}
 		else{
 			q->readonly_evict_error=r;
 			blk_readonly_refuse(&q->readonly);

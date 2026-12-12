@@ -80,6 +80,20 @@ static int refuse_reason(qcom_ufs*q,qcom_ufs_readonly_reason reason){
 
 static int refuse(qcom_ufs*q){return refuse_reason(q,QCOM_UFS_RO_REASON_COMMAND);}
 
+static int find_readonly_fbe_slot(const qcom_ufs*q,const blk_crypto_key*key,unsigned*slot_out){
+	if(!q||!key)return ENOENT;
+	for(unsigned i=0;i<q->readonly_fbe_count;i++)
+		if(q->readonly_fbe_keys[i]==key){*slot_out=q->readonly_fbe_slots[i];return 0;}
+	return ENOENT;
+}
+
+static bool valid_wrapped_xts_key(const qcom_ufs*q,const blk_crypto_key*key){
+	return q&&key&&key->size==100U&&key->crypto_cfg.key_type==BLK_CRYPTO_KEY_TYPE_HW_WRAPPED&&
+		key->crypto_cfg.crypto_mode==BLK_ENCRYPTION_MODE_AES_256_XTS&&
+		key->crypto_cfg.data_unit_size==4096U&&key->crypto_cfg.dun_bytes==8&&
+		blk_crypto_config_supported(&q->crypto_profile,&key->crypto_cfg);
+}
+
 static gendisk*root_disk(gendisk*d){
 	while(d&&d->parent)d=d->parent;
 	return d;
@@ -332,12 +346,19 @@ static int validate(qcom_ufs*q,const scsi_command*c,uint64_t*lba,uint32_t*blocks
 	if(sector>UINT64_MAX-sectors)return EROFS;
 	end=sector+sectors;
 	if(q->readonly_bound&&lun==q->readonly_lun&&sector<q->readonly_start+q->readonly_sectors&&end>q->readonly_start){
+		unsigned slot_idx,fbe_slot;
 		if(q->readonly_finished||sector<q->readonly_start||end>q->readonly_start+q->readonly_sectors||
-			(sector-q->readonly_start)%8U||sectors%8U||!c->crypt_key||
-			c->crypt_key!=q->readonly_key||!c->crypt_keyslot||
-			!blk_crypto_keyslot_matches(c->crypt_keyslot,&q->crypto_profile,c->crypt_key)||
-			blk_crypto_keyslot_index(c->crypt_keyslot)||c->crypt_dun[0]!=(sector-q->readonly_start)/8U)return EROFS;
+			(sector-q->readonly_start)%8U||sectors%8U||!c->crypt_key||!c->crypt_keyslot||
+			!blk_crypto_keyslot_matches(c->crypt_keyslot,&q->crypto_profile,c->crypt_key))return EROFS;
 		for(unsigned i=1;i<BLK_CRYPTO_DUN_ARRAY_SIZE;i++)if(c->crypt_dun[i])return EROFS;
+		slot_idx=blk_crypto_keyslot_index(c->crypt_keyslot);
+		/* The metadata key reads slot 0 with a linear DUN; an FBE content key
+		 * reads its own slot with an IV_INO_LBLK_64 DUN (inode in the high word). */
+		if(c->crypt_key==q->readonly_key){
+			if(slot_idx||c->crypt_dun[0]!=(sector-q->readonly_start)/8U)return EROFS;
+		}else if(!find_readonly_fbe_slot(q,c->crypt_key,&fbe_slot)){
+			if(slot_idx!=fbe_slot||!(c->crypt_dun[0]>>32))return EROFS;
+		}else return EROFS;
 	}else if(c->crypt_key||c->crypt_keyslot)return EROFS;
 	return 0;
 }
@@ -593,9 +614,7 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 	scsi_device*s;
 	int r;
 	if(!q||!key||!qcom_ufs_readonly_ready(d))return EROFS;
-	if(key->size!=100U||key->crypto_cfg.key_type!=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED||
-		key->crypto_cfg.crypto_mode!=BLK_ENCRYPTION_MODE_AES_256_XTS||key->crypto_cfg.data_unit_size!=4096U||
-		key->crypto_cfg.dun_bytes!=8||!blk_crypto_config_supported(&q->crypto_profile,&key->crypto_cfg))return EROFS;
+	if(!valid_wrapped_xts_key(q,key))return EROFS;
 	if((r=mutex_lock(&q->host->lock)))return r;
 	for(s=q->host->devices;s&&&s->disk!=d->parent;s=s->next);
 	if(q->readonly_bound||q->readonly_finished||q->readonly_fs_verified||q->readonly_s11_used||
@@ -606,9 +625,38 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 	else{
 		q->readonly_key=key,q->readonly_start=d->start_sector,q->readonly_sectors=d->capacity;
 		q->readonly_lun=s->lun,q->readonly_block_size=s->sector_size,q->readonly_bound=true;
+		q->readonly_slot0_programmed=false,q->readonly_slot0_cleared=false;
+		q->readonly_fbe_count=0;
 		r=0;
 		if(q->dev)dev_debug(q->dev,"RO bind lun=%u start=%llu sectors=%llu block=%u slot=0",s->lun,
 			(unsigned long long)q->readonly_start,(unsigned long long)q->readonly_sectors,s->sector_size);
+	}
+	mutex_unlock(&q->host->lock);
+	return r;
+}
+
+int qcom_ufs_readonly_bind_fbe(gendisk*d,const blk_crypto_key*key){
+	qcom_ufs*q=owner(d);
+	int r;
+	if(!q||!key||!q->readonly_bound||q->readonly_finished||blk_readonly_stopped(&q->readonly)||
+		!valid_wrapped_xts_key(q,key))return EROFS;
+	if((r=mutex_lock(&q->host->lock)))return r;
+	if(!q->crypto_initialized||q->mcq_inflight||key==q->readonly_key||
+		q->readonly_fbe_count>=QCOM_UFS_READONLY_MAX_FBE_KEYS||
+		q->readonly_fbe_count+1U>=q->crypto_profile.num_slots)r=EROFS;
+	else{
+		unsigned slot_check;
+		if(!find_readonly_fbe_slot(q,key,&slot_check))r=EEXIST;
+		else{
+			unsigned idx=q->readonly_fbe_count++;
+			unsigned slot=idx+1U;
+			q->readonly_fbe_keys[idx]=key;
+			q->readonly_fbe_slots[idx]=slot;
+			q->readonly_fbe_programmed[idx]=false;
+			q->readonly_fbe_cleared[idx]=false;
+			r=0;
+			if(q->dev)dev_debug(q->dev,"RO bind FBE lun=%u slot=%u count=%u",q->readonly_lun,slot,q->readonly_fbe_count);
+		}
 	}
 	mutex_unlock(&q->host->lock);
 	return r;
@@ -629,6 +677,8 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 			token_refs_release(q->readonly_fs_verified_token),
 			q->readonly_fs_verified_token=NULL;
 		q->readonly_key=NULL;
+		for(unsigned i=0;i<QCOM_UFS_READONLY_MAX_FBE_KEYS;i++)q->readonly_fbe_keys[i]=NULL;
+		q->readonly_fbe_count=0;
 		if(q->readonly_queued!=q->readonly_issued||q->readonly_issued!=q->readonly_completed||
 			q->readonly_lun||blk_readonly_stopped(&q->readonly))r=EROFS;
 		for(unsigned i=0;i<SCSI_MAX_LUNS;i++)if(q->readonly_lun_count[i]){
