@@ -36,15 +36,21 @@ typedef struct qcom_keymint_input{
 	bool decrypt,convert,configure;
 	bool*conversion_attempted;
 	int(*metadata)(void*data,const uint8_t*wrapped,size_t size);
+	/* Like metadata, but handed the still-open session and HAL so it can unwrap
+	 * further FBE containers before the operation closes. Takes precedence. */
+	int(*fbe)(qcom_qtee_session*session,uint32_t hal,void*data,const uint8_t*wrapped,size_t size);
 	void*metadata_data;
 }qcom_keymint_input;
 
 typedef struct qcom_keymint_metadata{
 	struct gendisk*disk;
 	bool retained;
+	/* FBE probe: the read-only view decrypting userdata, and the key source. */
+	bool fbe_unlock;
 }qcom_keymint_metadata;
 
 extern int qcom_keymint_metadata_probe(void*data,const uint8_t*wrapped,size_t size);
+extern int qcom_keymint_fbe_probe(qcom_qtee_session*session,uint32_t hal,void*data,const uint8_t*wrapped,size_t size);
 extern int qcom_keymint_encode(uint32_t command,const qcom_keymint_input*input,
 	void*buffer,size_t capacity,size_t*used);
 
@@ -77,6 +83,8 @@ extern int qcom_keymint_session_enter(qcom_qtee_session*session);
 extern void qcom_keymint_session_leave(qcom_qtee_session*session);
 extern int qcom_keymint_gate_locked(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
 extern int qcom_keymint_unwrap(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
+/* As qcom_keymint_unwrap but assumes the caller already holds the session. */
+extern int qcom_keymint_unwrap_locked(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
 extern int qcom_keymint_gate(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
 
 #endif

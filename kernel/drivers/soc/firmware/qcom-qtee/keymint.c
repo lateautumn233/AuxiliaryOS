@@ -355,12 +355,14 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 	c=(cbor){.data=op->response+8,.size=size};
 	if(expect(&c,5,&count)||count!=1||expect(&c,0,&label)||label!=36||
 		read_bytes(&c,&p,&n)||n!=QCOM_KEYMINT_EPHEMERAL_SIZE||c.at!=c.size)return EPROTO;
+	/* The FBE callback needs the still-open HAL to unwrap further containers. */
+	if(input->fbe)return input->fbe(s,hal,input->metadata_data,p,n);
 	return input->metadata(input->metadata_data,p,n);
 }
 
 static bool metadata_session(const qcom_qtee_session*s,const qcom_keymint_input*input){
 	return s&&s->ops&&s->refuse_listeners&&!s->pool&&!s->stopped&&!s->poisoned&&
-		input&&input->metadata&&input->decrypt&&input->convert&&QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size);
+		input&&(input->metadata||input->fbe)&&input->decrypt&&input->convert&&QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size);
 }
 
 int qcom_keymint_session_enter(qcom_qtee_session*s){
@@ -463,6 +465,12 @@ int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inpu
 	r=keymint_unwrap(s,hal,input,op);
 	qcom_keymint_session_leave(s);
 	return r;
+}
+
+/* Unwrap another container through an already-open HAL, without re-entering the
+ * session lock: for use from inside a metadata callback that still holds it. */
+int qcom_keymint_unwrap_locked(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
+	return keymint_unwrap(s,hal,input,op);
 }
 
 int qcom_keymint_gate(qcom_qtee_session*s,uint32_t app,const qcom_keymint_input*input){

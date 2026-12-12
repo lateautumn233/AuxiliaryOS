@@ -99,7 +99,7 @@ static const qcom_qtee_ops native_ops={
 };
 
 bool qcom_qtee_is_app_query(const char*query){
-	return query&&!strcmp(query,"keymint-ro-metadata");
+	return query&&(!strcmp(query,"keymint-ro-metadata")||!strcmp(query,"keymint-ro-fbe"));
 }
 
 bool qcom_qtee_app_query_ready(const char*query,struct gendisk*disk){
@@ -110,6 +110,7 @@ static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;
 	bool metadata=qcom_qtee_is_app_query(query);
+	bool fbe=!strcmp(query,"keymint-ro-fbe");
 	char volatile_keymint[3];
 	int r,cleanup;
 	if(!query[0])return;
@@ -141,7 +142,12 @@ static void qcom_qtee_query_init(void){
 		return;
 	}
 	native->keymint.convert=metadata;
-	if(metadata){native->keymint.metadata=qcom_keymint_metadata_probe;native->keymint.metadata_data=&native->metadata;}
+	if(metadata){
+		native->metadata.fbe_unlock=fbe;
+		native->keymint.metadata_data=&native->metadata;
+		if(fbe)native->keymint.fbe=qcom_keymint_fbe_probe;
+		else native->keymint.metadata=qcom_keymint_metadata_probe;
+	}
 	native->scm=qcom_scm_state_acquire(true);
 	if(!native->scm){
 		crypto_memzero(&native->keymint,sizeof(native->keymint));
