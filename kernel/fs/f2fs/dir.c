@@ -2,39 +2,6 @@
 
 #define TAG "f2fs"
 #include"f2fs.h"
-#include<kernel/core/log.h>
-#include<kernel/crypt/hash.h>
-
-static int f2fs_nokey_name(const uint8_t*name,size_t length,const uint8_t*hash,char*output){
-	static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-	uint8_t raw[189]={0};
-	size_t size=8U+MIN(length,149U),used=0;
-	uint32_t value=0;
-	unsigned bits=0;
-	memcpy(raw,hash,4U);
-	memcpy(raw+8U,name,MIN(length,149U));
-	if(length>149U){
-		crypto_hash*sha=crypto_hash_create(CRYPTO_ALGORITHM_SHA256);
-		int r;
-		if(!sha)return ENOMEM;
-		r=crypto_hash_update(sha,name+149U,length-149U);
-		if(!r)r=crypto_hash_final(sha,raw+157U,32U);
-		crypto_hash_free(sha);
-		if(r)return r;
-		size=sizeof(raw);
-	}
-	for(size_t i=0;i<size;i++){
-		value=(value<<8)|raw[i];
-		bits+=8U;
-		while(bits>=6U){
-			bits-=6U;
-			output[used++]=alphabet[(value>>bits)&63U];
-		}
-	}
-	if(bits)output[used++]=alphabet[(value<<(6U-bits))&63U];
-	output[used]=0;
-	return 0;
-}
 
 static int f2fs_entry_add(f2fs_inode*inode,uint32_t ino,const uint8_t*name,size_t length,const uint8_t*hash){
 	f2fs_dirent*entry;
@@ -59,13 +26,11 @@ static int f2fs_entry_add(f2fs_inode*inode,uint32_t ino,const uint8_t*name,size_
 	entry=&inode->entries[inode->entry_count];
 	entry->ino=ino;
 	entry->type=hash[10];
-	if(inode->encrypted){
-		int r=f2fs_nokey_name(name,length,hash,entry->name);
-		if(r)return r;
-	}else{
-		memcpy(entry->name,name,length);
-		entry->name[length]=0;
-	}
+	/* Keep ciphertext so an open directory follows key installation/removal. */
+	entry->hash=optical_le32(hash);
+	entry->length=length;
+	memcpy(entry->name,name,length);
+	entry->name[length]=0;
 	inode->entry_count++;
 	return 0;
 }
@@ -139,7 +104,25 @@ int f2fs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 	if(!inode||!cursor||!entry)return EINVAL;
 	if(*cursor>=inode->entry_count)return ENOENT;
 	f2fs_dirent*dirent=&inode->entries[(*cursor)++];
-	strlcpy(entry->name,dirent->name,sizeof(entry->name));
+	if(inode->encrypted){
+		f2fs_inode_crypt_ref*ref=NULL;
+		size_t length=0;
+		int r=f2fs_inode_crypt_from_node(inode->super,NULL,inode->ino,inode->raw,&ref);
+		if(r==ENOKEY){
+			r=fscrypt_fname_to_nokey(dirent->name,dirent->length,dirent->hash,
+				0,entry->name,sizeof(entry->name));
+		}else if(!r){
+			r=fscrypt_fname_decrypt(ref->info,dirent->name,dirent->length,
+				entry->name,sizeof(entry->name)-1U,&length);
+			f2fs_inode_crypt_put(ref);
+			if(!r){
+				entry->name[length]=0;
+				if(memchr(entry->name,'/',length)||!strcmp(entry->name,".")||
+					!strcmp(entry->name,".."))r=EUCLEAN;
+			}
+		}
+		if(r)return r;
+	}else strlcpy(entry->name,dirent->name,sizeof(entry->name));
 	entry->location=dirent->ino;
 	return 0;
 }

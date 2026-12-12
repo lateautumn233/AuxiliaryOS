@@ -208,6 +208,8 @@ typedef struct f2fs_volume{
 
 typedef struct f2fs_dirent{
 	uint32_t ino;
+	uint32_t hash;
+	uint8_t length;
 	uint8_t type;
 	char name[FILE_NAME_MAX];
 }f2fs_dirent;

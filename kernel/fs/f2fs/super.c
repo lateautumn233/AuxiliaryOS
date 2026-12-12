@@ -138,12 +138,17 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 		log_error("metadata f2fs reject field=qf_ino value=%u,%u,%u",volume->qf_ino[0],volume->qf_ino[1],volume->qf_ino[2]);
 		return EUCLEAN;
 	}
+	/* A live (mounted) userdata volume routinely records s_errors/s_stop_reason;
+	 * for a read-only forensic mount these are advisory, not a reason to refuse. */
+	bool tolerate=!super->exclusive&&optical_option(super->mount_options,"allow_mounted");
 	if(memcmp(volume->s_errors,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",sizeof(volume->s_errors))){
-		log_error("metadata f2fs reject field=s_errors value=nonzero");return EUCLEAN;
+		if(!tolerate){log_error("metadata f2fs reject field=s_errors value=nonzero");return EUCLEAN;}
+		log_warn("f2fs s_errors nonzero; tolerated under allow_mounted (read-only)");
 	}
 	if(memcmp(volume->s_stop_reason,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
 		sizeof(volume->s_stop_reason))){
-		log_error("metadata f2fs reject field=s_stop_reason value=nonzero");return EUCLEAN;
+		if(!tolerate){log_error("metadata f2fs reject field=s_stop_reason value=nonzero");return EUCLEAN;}
+		log_warn("f2fs s_stop_reason nonzero; tolerated under allow_mounted (read-only)");
 	}
 	return 0;
 }
@@ -371,7 +376,11 @@ int f2fs_mount_readonly(gendisk*disk,file**root_out){
 	if(!(fs=filesystem_new()))return ENOMEM;
 	if(!(root=file_new())){filesystem_unref(fs);return ENOMEM;}
 	fs->anonymous=true,fs->drv=&f2fs_driver,fs->source=disk,fs->mount_flags=MS_RDONLY;
-	strlcpy(fs->mount_options,"ro",sizeof(fs->mount_options));
+	/* userdata is the live Android /data: dirty checkpoint and recorded
+	 * s_stop_reason. allow_mounted tolerates those (see f2fs_parse_super). Do NOT
+	 * set clean_checkpoint: that strict probe mode only exposes the root inode
+	 * (node.c), but FBE must traverse into unencrypted/key, misc/vold, etc. */
+	strlcpy(fs->mount_options,"ro,allow_mounted",sizeof(fs->mount_options));
 	root->fs=fs,root->type=FILE_FOLDER,root->flags=FILE_READ;
 	r=f2fs_mount(fs,root);
 	if(r){file_unref(root);return r;}
