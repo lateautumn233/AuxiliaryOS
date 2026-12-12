@@ -10,6 +10,11 @@ struct fscrypt_inode_info{
 	uint32_t hashed_ino;
 	uint8_t flags,data_unit_bits;
 	bool contents,dirhash_key_ready;
+	/* Contents of a hardware-wrapped master key go through an ICE keyslot
+	 * (hw_key), not the software per-file key below; filenames and dirhash
+	 * still use the software keys HKDF-derived from the main key. */
+	bool hw_wrapped;
+	const blk_crypto_key*hw_key;
 	uint8_t key[64];
 	uint8_t dirhash_key[16];
 };

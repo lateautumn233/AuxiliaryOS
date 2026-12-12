@@ -92,6 +92,12 @@ extern int fscrypt_policy_supported(const fscrypt_policy_info*policy,
 extern int fscrypt_keyring_add(fscrypt_keyring*ring,const void*raw,size_t raw_size,
 	const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+/* A hardware-wrapped master key: raw is its 32-byte software secret (filenames,
+ * dirhash, key identifier), hw_key is the wrapped blk-crypto key an ICE keyslot
+ * holds for contents. The ring copies hw_key; the caller owns the original. */
+extern int fscrypt_keyring_add_hw_wrapped(fscrypt_keyring*ring,const void*raw,size_t raw_size,
+	const blk_crypto_key*hw_key,const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
+	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
 extern bool fscrypt_keyring_contains(const fscrypt_keyring*ring,
 	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
 extern int fscrypt_keyring_remove(fscrypt_keyring*ring,const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
@@ -107,6 +113,8 @@ extern int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_
 	uint64_t ino,const uint8_t fs_uuid[16],const fscrypt_policy_geometry*geometry,
 	bool contents,fscrypt_inode_info**out);
 extern void fscrypt_inode_destroy(fscrypt_inode_info*info);
+/* True when this inode's contents are read through a hardware ICE keyslot. */
+extern bool fscrypt_inode_is_hw_wrapped(const fscrypt_inode_info*info);
 extern int fscrypt_prepare_new_inode(const fscrypt_keyring*ring,const fscrypt_policy_info*policy,
 	const uint8_t parent_nonce[FSCRYPT_FILE_NONCE_SIZE],fscrypt_context_info*child);
 extern int fscrypt_context_encode(const fscrypt_context_info*context,void*out,size_t size);

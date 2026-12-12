@@ -22,6 +22,9 @@ struct fscrypt_master_key{
 	fscrypt_master_key*next;
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE];
 	uint8_t prk[CRYPTO_SHA512_DIGEST_SIZE];
+	/* A hardware-wrapped key keeps the ICE-held wrapped key for contents. */
+	bool hw_wrapped;
+	blk_crypto_key hw_key;
 };
 
 static int extract(const void*raw,size_t size,uint8_t prk[64]){
@@ -69,12 +72,13 @@ static void free_key(fscrypt_master_key*key){
 	free(key);
 }
 
-int fscrypt_keyring_add(fscrypt_keyring*ring,const void*raw,size_t size,
-	const uint8_t expected[16],uint8_t identifier[16]){
+static int keyring_add(fscrypt_keyring*ring,const void*raw,size_t size,
+	const blk_crypto_key*hw_key,const uint8_t expected[16],uint8_t identifier[16]){
 	fscrypt_master_key*key;
 	int r;
 	if(!ring)return EINVAL;
 	if(!(key=malloc(sizeof(*key))))return ENOMEM;
+	crypto_memzero(key,sizeof(*key));
 	r=extract(raw,size,key->prk);
 	if(!r)r=expand(key->prk,KEY_IDENTIFIER,NULL,0,key->identifier,16);
 	if(!r&&expected&&!crypto_equal(key->identifier,expected,16))r=EKEYREJECTED;
@@ -83,10 +87,25 @@ int fscrypt_keyring_add(fscrypt_keyring*ring,const void*raw,size_t size,
 		free_key(key);
 		return r;
 	}
+	if(hw_key){
+		key->hw_wrapped=true;
+		key->hw_key=*hw_key;
+	}
 	key->next=ring->keys;
 	ring->keys=key;
 	if(identifier)memcpy(identifier,key->identifier,16);
 	return 0;
+}
+
+int fscrypt_keyring_add(fscrypt_keyring*ring,const void*raw,size_t size,
+	const uint8_t expected[16],uint8_t identifier[16]){
+	return keyring_add(ring,raw,size,NULL,expected,identifier);
+}
+
+int fscrypt_keyring_add_hw_wrapped(fscrypt_keyring*ring,const void*raw,size_t size,
+	const blk_crypto_key*hw_key,const uint8_t expected[16],uint8_t identifier[16]){
+	if(!hw_key)return EINVAL;
+	return keyring_add(ring,raw,size,hw_key,expected,identifier);
 }
 
 int fscrypt_keyring_remove(fscrypt_keyring*ring,const uint8_t identifier[16]){
@@ -190,6 +209,19 @@ int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*co
 	info->flags=flags;
 	info->contents=contents;
 	info->data_unit_bits=policy->log2_data_unit_size?:geometry->block_bits;
+	/* A hardware-wrapped master key decrypts contents through its ICE keyslot,
+	 * so there is no software content key to derive. Only hardware wrapping with
+	 * IV_INO_LBLK_64 is supported, matching Android's wrappedkey_v0 FBE. */
+	if(master->hw_wrapped&&contents){
+		if(!(flags&FSCRYPT_POLICY_FLAG_IV_INO_LBLK_64)){
+			fscrypt_inode_destroy(info);
+			return ENOTSUP;
+		}
+		info->hw_wrapped=true;
+		info->hw_key=&master->hw_key;
+		*out=info;
+		return 0;
+	}
 	if(flags&(FSCRYPT_POLICY_FLAG_IV_INO_LBLK_64|FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32)){
 		mode_info[0]=mode;
 		memcpy(mode_info+1,uuid,16);
@@ -214,9 +246,14 @@ int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*co
 
 void fscrypt_inode_destroy(fscrypt_inode_info*info){
 	if(info){
+		/* hw_key only points into the master key the ring owns. */
 		crypto_memzero(info,sizeof(*info));
 		free(info);
 	}
+}
+
+bool fscrypt_inode_is_hw_wrapped(const fscrypt_inode_info*info){
+	return info&&info->hw_wrapped;
 }
 
 int fscrypt_prepare_new_inode(const fscrypt_keyring*ring,const fscrypt_policy_info*policy,
@@ -258,6 +295,8 @@ int fscrypt_crypt_data_unit(const fscrypt_inode_info*info,uint64_t index,void*da
 	uint8_t iv[16];
 	int r;
 	if(!info)return ENOKEY;
+	/* Hardware-wrapped contents are only ever read through an ICE keyslot. */
+	if(info->hw_wrapped)return ENOTSUP;
 	if(!info->contents||!data||length!=((size_t)1<<info->data_unit_bits))return EINVAL;
 	if((r=fscrypt_generate_iv(info,index,iv)))return r;
 	crypto_request request={.algorithm=CRYPTO_ALGORITHM_AES_XTS,.encrypt=encrypt,
@@ -270,6 +309,13 @@ int fscrypt_prepare_blk_key(const fscrypt_inode_info*info,blk_crypto_key*key){
 	unsigned dun_bytes;
 	if(!info)return ENOKEY;
 	if(!info->contents||!key)return EINVAL;
+	/* Hand back the wrapped key an ICE keyslot already holds; the DUN layout
+	 * (IV_INO_LBLK_64, 8 bytes, 4096-byte units) matches the hardware program. */
+	if(info->hw_wrapped){
+		if(!info->hw_key)return ENOKEY;
+		*key=*info->hw_key;
+		return 0;
+	}
 	dun_bytes=info->flags&FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32?4:8;
 	return blk_crypto_init_key(key,info->key,64,BLK_CRYPTO_KEY_TYPE_RAW,
 		BLK_ENCRYPTION_MODE_AES_256_XTS,dun_bytes,1U<<info->data_unit_bits);
