@@ -252,7 +252,9 @@ static int qcom_dwc3_probe(device*dev){
 	dev_verbose(dev,"DWC3 wrapper reset sequence begin");
 	if((r=qcom_dwc3_reset(wrapper))!=0)goto fail;
 	dev_verbose(dev,"DWC3 wrapper reset sequence complete");
-	if(qcom_dwc3_of_bool(dev,"qcom,select-utmi-as-pipe-clk")){
+	/* Downstream HS-only wrappers lack the explicit PIPE clock property. */
+	if(qcom_dwc3_of_bool(dev,"qcom,select-utmi-as-pipe-clk")||
+	   (of_is_compatible(&dev->of,"qcom,dwc-usb3-msm")&&qcom_dwc3_high_speed_only(dev))){
 		dev_verbose(dev,"DWC3 wrapper UTMI pipe clock selection begin");
 		if((r=qcom_dwc3_select_utmi_clk(&wrapper->binding))!=0)goto fail;
 		dev_verbose(dev,"DWC3 wrapper UTMI pipe clock selection complete");
