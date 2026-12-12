@@ -207,8 +207,10 @@ int f2fs_load(optical_super*super,uint64_t nid,optical_node**output){
 	node->private=inode;
 	node->release=f2fs_release;
 	node->type=f2fs_file_type(inode->mode);
-	if(f2fs_volume_of(super)->write_claim){
-		node->ino=nid;node->uid=optical_le32(raw+4);node->gid=optical_le32(raw+8);
+	if(f2fs_volume_of(super)->write_claim)node->ino=nid;
+	if(f2fs_volume_of(super)->write_claim||optical_option(super->mount_options,"disk_owners")){
+		node->uid=optical_le32(raw+4);
+		node->gid=optical_le32(raw+8);
 		node->owner_valid=true;
 	}
 	node->mode=(inode->mode&07777)|(inode->mode&S_IFMT);

@@ -275,7 +275,7 @@ static int unlock_ce(qcom_qtee_session*s,uint32_t hal,void*data){
 		disk_key,sizeof(disk_key));
 	crypto_memzero(disk_key,sizeof(disk_key));
 	if(!r){
-		userdata.unlocked=true;
+		__atomic_store_n(&userdata.unlocked,true,__ATOMIC_RELEASE);
 		log_info("user 0 CE unlocked on read-only /android-data");
 	}
 	if(s->stopped||s->poisoned||!qcom_keymint_conversion_available(s))userdata.stopped=true;
@@ -289,7 +289,7 @@ static int userdata_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,in
 	int r=mutex_trylock(&ce_lock);
 	if(r)return r;
 	ce_request req={.root=fo};
-	if(userdata.unlocked){
+	if(__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE)){
 		if(action==AUX_FBE_STATUS)*result=1;
 		else r=EALREADY;
 	}else if(userdata.stopped)r=EIO;
@@ -310,12 +310,22 @@ out:
 }
 
 static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
-	(void)fo;
 	if(want&PERM_WRITE)return EROFS;
 	if(want&PERM_RUN)return EACCES;
 	if(!cred->mm)return 0;
-	return !cred->uid&&perm_capable(cred,NS_CAP_SYS_ADMIN)&&
-		ns_capable(NULL,NS_CAP_SYS_ADMIN)?0:EACCES;
+	if(!cred->uid&&perm_capable(cred,NS_CAP_SYS_ADMIN)&&
+		ns_capable(NULL,NS_CAP_SYS_ADMIN))return 0;
+	/* Keep DE private until the CE key is installed. Then use normal VFS
+	 * search and read permissions on each component, including the root. */
+	if(!__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EACCES;
+	want&=~(PERM_ACCESS|PERM_CHDIR);
+	if(!want)return 0;
+	file_perm perm;
+	int r=file_get_perm(fo,&perm);
+	if(r)return r;
+	r=perm_check(cred,perm.uid,perm.gid,perm.mode,perm.acl,want);
+	file_perm_fini(&perm);
+	return r;
 }
 
 static void userdata_release(void*source){
@@ -364,7 +374,7 @@ static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metada
 	userdata.boot_session=s;
 	userdata.boot_hal=hal;
 	r=filesystem_mount_ex(target,"android-data","userdata",&userdata,
-		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted",NULL);
+		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted,disk_owners",NULL);
 	userdata.boot_session=NULL;
 	userdata.boot_hal=0;
 	if(!r){
