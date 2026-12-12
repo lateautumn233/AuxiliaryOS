@@ -3,6 +3,11 @@
 #define KERNEL_FS_F2FS_H
 #include<kernel/storage/block.h>
 extern int f2fs_readonly_probe(gendisk*disk);
+/* Mount a disk read-only for reading arbitrary files (not the strict metadata
+ * probe). The caller owns *root_out and closes it to unmount. */
+extern int f2fs_mount_readonly(gendisk*disk,struct file**root_out);
+/* The 16-byte volume UUID of a mounted f2fs root; needed to derive FBE keys. */
+extern int f2fs_get_uuid(struct file*root,uint8_t uuid[16]);
 extern int f2fs_probe_superblock_magic(gendisk *disk);
 /* Metadata ciphertext must decode to two coherent superblocks and a clean CP. */
 extern int f2fs_verify_default_key(gendisk*disk);

@@ -362,6 +362,31 @@ static fs_driver f2fs_driver={
 };
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);
 
+int f2fs_mount_readonly(gendisk*disk,file**root_out){
+	filesystem*fs;
+	file*root;
+	int r;
+	if(!disk||!root_out)return EINVAL;
+	*root_out=NULL;
+	if(!(fs=filesystem_new()))return ENOMEM;
+	if(!(root=file_new())){filesystem_unref(fs);return ENOMEM;}
+	fs->anonymous=true,fs->drv=&f2fs_driver,fs->source=disk,fs->mount_flags=MS_RDONLY;
+	strlcpy(fs->mount_options,"ro",sizeof(fs->mount_options));
+	root->fs=fs,root->type=FILE_FOLDER,root->flags=FILE_READ;
+	r=f2fs_mount(fs,root);
+	if(r){file_unref(root);return r;}
+	*root_out=root;
+	return 0;
+}
+
+int f2fs_get_uuid(file*root,uint8_t uuid[16]){
+	optical_super*super;
+	f2fs_volume*volume;
+	if(!root||!root->fs||!(super=root->fs->userdata)||!(volume=f2fs_volume_of(super))||!uuid)return EINVAL;
+	memcpy(uuid,volume->uuid,16U);
+	return 0;
+}
+
 int f2fs_probe_superblock_magic(gendisk *disk)
 {
 	uint8_t *block;

@@ -900,6 +900,18 @@ int f2fs_fscrypt_key_add(optical_super*super,const void*raw,size_t raw_size,
 	return r;
 }
 
+int f2fs_fscrypt_key_add_hw_wrapped(optical_super*super,const void*raw,size_t raw_size,
+	const blk_crypto_key*hw_key,const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
+	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	int r;
+	if(!volume||!hw_key)return EINVAL;
+	if((r=mutex_lock(&volume->fscrypt_lock)))return r;
+	r=fscrypt_keyring_add_hw_wrapped(&volume->fscrypt_keys,raw,raw_size,hw_key,expected,identifier);
+	mutex_unlock(&volume->fscrypt_lock);
+	return r;
+}
+
 int f2fs_fscrypt_key_remove(optical_super*super,
 	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]){
 	f2fs_volume*volume=f2fs_volume_of(super);

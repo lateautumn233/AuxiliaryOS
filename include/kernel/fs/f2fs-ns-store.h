@@ -26,6 +26,12 @@ typedef struct f2fs_inode_crypt_ref{
 extern int f2fs_fscrypt_key_add(struct optical_super*super,const void*raw,
 	size_t raw_size,const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+/* Add a hardware-wrapped master key: raw is its software secret, hw_key the
+ * wrapped blk-crypto key an ICE keyslot holds for contents. */
+extern int f2fs_fscrypt_key_add_hw_wrapped(struct optical_super*super,const void*raw,
+	size_t raw_size,const struct blk_crypto_key*hw_key,
+	const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
+	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
 extern int f2fs_fscrypt_key_remove(struct optical_super*super,
 	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
 
