@@ -68,6 +68,8 @@ struct file;
 extern int qcom_keymint_read_directory(struct file*directory,bool decrypt,qcom_keymint_input*input);
 extern int qcom_keymint_read_input(qcom_keymint_input*input,const struct gendisk*userdata);
 extern int qcom_keymint_read_bound_input(qcom_keymint_input*input,const struct gendisk*userdata,const char*partuuid);
+/* Fill the CONFIGURE version values from the device's system and vendor build.prop. */
+extern int qcom_keymint_build_prop_versions(qcom_keymint_input*input);
 extern int qcom_keymint_read_vold_key(qcom_keymint_input*input,struct file*root);
 extern bool qcom_keymint_conversion_available(qcom_qtee_session*session);
 /* Hold across the entire metadata query, including operation cleanup. */

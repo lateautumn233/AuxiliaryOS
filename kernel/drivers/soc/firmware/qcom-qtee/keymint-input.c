@@ -8,9 +8,108 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/storage/ufs-readonly.h>
 #include<kernel/task/perm.h>
+#include<kernel/firmware/firmware.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+
+/*
+ * Read-only auto-discovery of the three KeyMint CONFIGURE values from the
+ * device's own build.prop files, so they need not be typed on the cmdline:
+ *   os_version    <- ro.build.version.release        (system, "17"       -> 170000)
+ *   os_patch      <- ro.build.version.security_patch  (system, "2026-10-01"-> 202610)
+ *   vendor_patch  <- ro.vendor.build.security_patch   (vendor, "2026-09-01"->20260901)
+ * system/ and vendor/ are erofs logical partitions mapped out of "super" by
+ * dm-android-super, read-only like every other firmware partition.
+ */
+
+/* Locate a "key=value" line in a build.prop buffer (not NUL-terminated); copy
+ * the value, trimmed of a trailing CR, into out. Comment lines are skipped. */
+static int prop_find(const uint8_t*buf,size_t size,const char*key,char*out,size_t cap){
+	size_t klen=strlen(key),i=0;
+	while(i<size){
+		size_t ls=i,ll;
+		while(i<size&&buf[i]!='\n')i++;
+		ll=i-ls;
+		if(i<size)i++;
+		if(ll&&buf[ls+ll-1U]=='\r')ll--;
+		if(ll>klen&&buf[ls]!='#'&&!memcmp(buf+ls,key,klen)&&buf[ls+klen]=='='){
+			size_t vl=ll-klen-1U;
+			if(vl>=cap)return EMSGSIZE;
+			memcpy(out,buf+ls+klen+1U,vl);
+			out[vl]=0;
+			return 0;
+		}
+	}
+	return ENOENT;
+}
+
+/* Parse up to three dot-separated decimal fields a[.b[.c]] into a*10000+b*100+c
+ * (AOSP keymaster os_version encoding). "17" -> 170000. */
+static int parse_version(const char*s,uint32_t*out){
+	uint32_t v[3]={0,0,0};
+	const char*p=s;
+	for(int k=0;k<3;k++){
+		bool any=false;
+		for(;*p>='0'&&*p<='9';p++){v[k]=v[k]*10U+(uint32_t)(*p-'0');any=true;if(v[k]>65535U)return EINVAL;}
+		if(!any)return EINVAL;
+		if(*p!='.')break;
+		p++;
+	}
+	*out=v[0]*10000U+v[1]*100U+v[2];
+	return *out?0:EINVAL;
+}
+
+/* Parse "YYYY-MM[-DD]" into its fields (DD optional, defaults to 0). */
+static int parse_date(const char*s,uint32_t*y,uint32_t*m,uint32_t*d){
+	uint32_t v[3]={0,0,0};
+	const char*p=s;
+	for(int k=0;k<3;k++){
+		bool any=false;
+		for(;*p>='0'&&*p<='9';p++){v[k]=v[k]*10U+(uint32_t)(*p-'0');any=true;if(v[k]>99999999U)return EINVAL;}
+		if(!any)return EINVAL;
+		if(*p!='-')break;
+		p++;
+	}
+	if(v[0]<2000U||v[0]>9999U||v[1]<1U||v[1]>12U||v[2]>31U)return EINVAL;
+	*y=v[0],*m=v[1],*d=v[2];
+	return 0;
+}
+
+/* Read one build.prop out of the named erofs logical partition and extract a
+ * single property value. partition is e.g. "system"/"vendor"; subdir is the
+ * path within the mount ("system/" or "") where build.prop lives. */
+static int prop_read(const char*partition,const char*subdir,const char*key,char*out,size_t cap){
+	const firmware*fw=NULL;
+	char dir[96];
+	int r;
+	/* No slot suffix: the URL layer (file_url_open_slotted) resolves the A/B
+	 * copy itself - boot slot (or _a without androidboot.slot_suffix), then
+	 * the other slot - exactly as the Weaver TA load from modem does. */
+	if(snprintf(dir,sizeof(dir),"erofs://[block:partlabel:%s]/%s",partition,subdir)>=(int)sizeof(dir))
+		return ENAMETOOLONG;
+	r=request_firmware_in(&fw,dir,"build.prop",NULL);
+	if(r)return r;
+	r=prop_find(fw->data,fw->size,key,out,cap);
+	release_firmware(fw);
+	return r;
+}
+
+int qcom_keymint_build_prop_versions(qcom_keymint_input*input){
+	char value[64];
+	uint32_t y=0,m=0,d=0;
+	int r;
+	if((r=prop_read("system","system/","ro.build.version.release",value,sizeof(value)))||
+		(r=parse_version(value,&input->os_version)))return r;
+	if((r=prop_read("system","system/","ro.build.version.security_patch",value,sizeof(value)))||
+		(r=parse_date(value,&y,&m,&d)))return r;
+	input->os_patch=y*100U+m;
+	if((r=prop_read("vendor","","ro.vendor.build.security_patch",value,sizeof(value)))||
+		(r=parse_date(value,&y,&m,&d)))return r;
+	input->vendor_patch=y*10000U+m*100U+d;
+	return 0;
+}
 
 static int read_file(file*directory,const char*name,void*data,size_t capacity,size_t*size,
 	file_read_guard**guard){
