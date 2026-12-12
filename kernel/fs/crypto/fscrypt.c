@@ -23,8 +23,7 @@ struct fscrypt_master_key{
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE];
 	uint8_t prk[CRYPTO_SHA512_DIGEST_SIZE];
 	/* A hardware-wrapped key keeps the ICE-held wrapped key for contents. */
-	bool hw_wrapped;
-	blk_crypto_key hw_key;
+	const blk_crypto_key*hw_key;
 };
 
 static int extract(const void*raw,size_t size,uint8_t prk[64]){
@@ -87,10 +86,7 @@ static int keyring_add(fscrypt_keyring*ring,const void*raw,size_t size,
 		free_key(key);
 		return r;
 	}
-	if(hw_key){
-		key->hw_wrapped=true;
-		key->hw_key=*hw_key;
-	}
+	key->hw_key=hw_key;
 	key->next=ring->keys;
 	ring->keys=key;
 	if(identifier)memcpy(identifier,key->identifier,16);
@@ -212,13 +208,13 @@ int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*co
 	/* A hardware-wrapped master key decrypts contents through its ICE keyslot,
 	 * so there is no software content key to derive. Only hardware wrapping with
 	 * IV_INO_LBLK_64 is supported, matching Android's wrappedkey_v0 FBE. */
-	if(master->hw_wrapped&&contents){
+	if(master->hw_key&&contents){
 		if(!(flags&FSCRYPT_POLICY_FLAG_IV_INO_LBLK_64)){
 			fscrypt_inode_destroy(info);
 			return ENOTSUP;
 		}
 		info->hw_wrapped=true;
-		info->hw_key=&master->hw_key;
+		info->hw_key=master->hw_key;
 		*out=info;
 		return 0;
 	}
@@ -246,14 +242,14 @@ int fscrypt_inode_setup(const fscrypt_keyring*ring,const fscrypt_context_info*co
 
 void fscrypt_inode_destroy(fscrypt_inode_info*info){
 	if(info){
-		/* hw_key only points into the master key the ring owns. */
+		/* The block device owns hw_key. */
 		crypto_memzero(info,sizeof(*info));
 		free(info);
 	}
 }
 
-bool fscrypt_inode_is_hw_wrapped(const fscrypt_inode_info*info){
-	return info&&info->hw_wrapped;
+const blk_crypto_key*fscrypt_inode_hw_key(const fscrypt_inode_info*info){
+	return info?info->hw_key:NULL;
 }
 
 int fscrypt_prepare_new_inode(const fscrypt_keyring*ring,const fscrypt_policy_info*policy,
