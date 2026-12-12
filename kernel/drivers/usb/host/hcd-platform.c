@@ -347,6 +347,19 @@ int usb_hcd_resources_prepare_mode_ext(
 		if (!lane && !errno && i < (unsigned int)legacy_phy_slots) {
 			dev_verbose(dev, "USB PHY %u (%s) legacy acquire begin", i, phy_names[i]);
 			stage = "legacy-phy-get";
+			/* Some HS-only controllers pad the legacy USB3 slot with
+			 * a nop transceiver that has no SuperSpeed PHY to probe. */
+			if (!strcmp(phy_names[i], "usb3-phy")) {
+				of_phandle_args args;
+				if (!of_parse_phandle_with_fixed_args(&dev->of, "usb-phy", 0, i, &args) &&
+				    of_is_compatible(&args.node, "usb-nop-xceiv")) {
+					char *speed = of_read_string(&dev->of, "maximum-speed", NULL);
+					bool skip = speed && !strcmp(speed, "high-speed");
+					free(speed);
+					if (skip)
+						continue;
+				}
+			}
 			lane = phy_get_fixed(dev, "usb-phy", i, 0);
 		}
 		if (!lane) {
