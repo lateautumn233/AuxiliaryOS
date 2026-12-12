@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qcom-qtee"
 #include"qcom-qtee.h"
+#include"qcom-qtee-ram.h"
 #include"keymint.h"
 #include"../qcom-scm/scm-state.h"
 #include<kernel/core/cmdline.h>
@@ -77,16 +78,27 @@ static void native_publish_clear(void*data,qcom_qtee_buffer*buffer){
 	dma_sync_single_for_device(native->scm->dev,buffer->address,buffer->size,DMA_TO_DEVICE);
 }
 
+static void native_sync(void*data,qcom_qtee_buffer*buffer,bool device){
+	qcom_qtee_native*native=data;
+	if(device)dma_sync_single_for_device(native->scm->dev,buffer->address,buffer->size,DMA_BIDIRECTIONAL);
+	else dma_sync_single_for_cpu(native->scm->dev,buffer->address,buffer->size,DMA_BIDIRECTIONAL);
+}
+
 static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 	qcom_qtee_native*native=data;
 	qcom_qtee_session*s=&native->session;
 	int r;
 	dma_sync_single_for_device(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
 	dma_sync_single_for_device(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+	if(s->pool&&(r=qcom_qtee_pool_sync(s->pool,native_sync,data,true)))return r;
 	r=qcom_scm_call_state(native->scm,desc,result,false,true);
 	if(!r||!s->refuse_listeners){
 		dma_sync_single_for_cpu(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
 		dma_sync_single_for_cpu(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+		if(s->pool){
+			int sync=qcom_qtee_pool_sync(s->pool,native_sync,data,false);
+			if(!r)r=sync;
+		}
 	}
 	log_debug("phase=%s owner=%u svc=%u cmd=%u scm_r=%d reply_valid=%u ret0=%#llx ret1=%#llx ret2=%#llx",
 		s->phase?:"unknown",desc->owner,desc->svc,desc->cmd,r,!r,
@@ -94,7 +106,9 @@ static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 	return r;
 }
 
+static const qcom_qtee_ram_ops ram_ops={.alloc=native_alloc_size,.free=native_free};
 static const qcom_qtee_ops native_ops={
+	.ram=&ram_ops,
 	.alloc=native_alloc,.free=native_free,.call=native_call,.publish_clear=native_publish_clear,
 };
 

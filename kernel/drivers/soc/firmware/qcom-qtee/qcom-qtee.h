@@ -33,6 +33,7 @@ typedef struct qcom_qtee_ops{
 	int(*free)(void*data,qcom_qtee_buffer*buffer);
 	int(*call)(void*data,const qcom_scm_desc*desc,qcom_scm_res*result);
 	void(*publish_clear)(void*data,qcom_qtee_buffer*buffer);
+	const struct qcom_qtee_ram_ops*ram;
 }qcom_qtee_ops;
 
 typedef struct qcom_qtee_session{

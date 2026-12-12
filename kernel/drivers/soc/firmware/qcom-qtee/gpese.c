@@ -185,11 +185,6 @@ static int gp_transceive(
 	log_info("gpese transceive apdu_len=%zu resp_len=%zu sw=%02x%02x ret=%u origin=%u",
 		apdu_len,got,got>=2?resp[got-2]:0,got>=2?resp[got-1]:0,
 		qcom_qtee_read32(rsphdr+16),qcom_qtee_read32(rsphdr+20));
-	log_info("gpese TRACE resp16=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x memrefOutSz=[%u,%u,%u,%u]",
-		resp[0],resp[1],resp[2],resp[3],resp[4],resp[5],resp[6],resp[7],
-		resp[8],resp[9],resp[10],resp[11],resp[12],resp[13],resp[14],resp[15],
-		qcom_qtee_read32(rsphdr+0),qcom_qtee_read32(rsphdr+4),
-		qcom_qtee_read32(rsphdr+8),qcom_qtee_read32(rsphdr+12));
 release_out:
 	cleanup=qcom_qtee_object_release(s->pool,out_obj);
 	if(!r)r=cleanup;
@@ -345,7 +340,7 @@ out:
 	return r;
 }
 
-int qcom_gpese_weaver_read(
+static int weaver_read(
 	qcom_qtee_session*s,uint32_t slot,const uint8_t key[QCOM_WEAVER_KEY_SIZE],
 	uint8_t*payload,size_t cap,size_t*payload_len
 ){
@@ -426,5 +421,29 @@ rel_env:
 		cleanup=invoke(s,"gp-env-release",env,0xffff,NULL,0);
 		if(!r)r=cleanup;
 	}
+	return r;
+}
+
+/* GP needs RAM objects for its TA and memrefs. Keep the KeyMint session
+ * pool-free outside this call and never register storage listeners. */
+int qcom_gpese_weaver_read(
+	qcom_qtee_session*s,uint32_t slot,const uint8_t key[QCOM_WEAVER_KEY_SIZE],
+	uint8_t*payload,size_t cap,size_t*payload_len
+){
+	if(!s||!s->ops||s->poisoned||s->stopped)return EINVAL;
+	if(s->pool)return weaver_read(s,slot,key,payload,cap,payload_len);
+	if(!s->ops->ram)return ENOTSUP;
+	int r=qcom_qtee_pool_create(&s->pool,s->ops->ram,s->data);
+	if(r)return r;
+	r=weaver_read(s,slot,key,payload,cap,payload_len);
+	if(s->poisoned)return r?:EIO;
+	int cleanup=qcom_qtee_pool_destroy(s->pool);
+	if(cleanup){
+		/* Keep the native DMA owner alive while QTEE still has references. */
+		s->poisoned=true;
+		log_error("retaining GP RAM objects r=%d",cleanup);
+		return r?:cleanup;
+	}
+	s->pool=NULL;
 	return r;
 }
