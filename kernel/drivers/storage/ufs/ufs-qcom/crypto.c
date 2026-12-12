@@ -149,8 +149,12 @@ int qcom_ufs_crypto_init(qcom_ufs*q){
 	q->crypto_initialized=true;
 	q->crypto_profile.ll_ops=qcom_ufs_crypto_ops;
 	if(q->readonly.enabled){
+		/* Read-only mode drops the generic ll_ops, but FBE still needs
+		 * derive_sw_secret: a pure HWKM HKDF (no keyslot programming, no I/O) that
+		 * yields the software secret for fscrypt filename/dirhash keys. */
 		q->crypto_profile.ll_ops=(blk_crypto_ll_ops){
 			.keyslot_program=qcom_ufs_crypto_program,.keyslot_evict=qcom_ufs_crypto_evict,
+			.derive_sw_secret=qcom_ufs_crypto_derive,
 		};
 	}
 	q->crypto_profile.private=q;

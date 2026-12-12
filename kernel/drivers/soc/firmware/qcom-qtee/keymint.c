@@ -80,7 +80,10 @@ int qcom_keymint_encode(uint32_t command,const qcom_keymint_input*input,
 int qcom_keymint_status(const void*buffer,size_t size,int32_t*status){
 	const uint8_t*p=buffer;
 	if(!p||!status||size<8||size>QCOM_KEYMINT_LIMIT)return EPROTO;
-	if(qcom_qtee_read32(p+4)!=size-8U)return EPROTO;
+	/* The KeyMint TA frames its reply as [status:4][body_len:4][body]; some TA
+	 * builds (warsaw keymaster64) return the full output buffer rather than
+	 * trimming it to the payload, so body_len is authoritative and may be < size-8. */
+	if(qcom_qtee_read32(p+4)>size-8U)return EPROTO;
 	*status=(int32_t)qcom_qtee_read32(p);
 	return 0;
 }

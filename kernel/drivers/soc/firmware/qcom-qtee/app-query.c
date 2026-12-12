@@ -40,7 +40,7 @@ int qcom_qtee_metadata_query(qcom_qtee_session *s,
 	r = qcom_keymint_session_enter(s);
 	if (r)
 		return r;
-	if (s->pool || !input || !input->metadata || !input->decrypt || !input->convert) {
+	if (s->pool || !input || (!input->metadata && !input->fbe) || !input->decrypt || !input->convert) {
 		r = EINVAL;
 		goto done;
 	}
