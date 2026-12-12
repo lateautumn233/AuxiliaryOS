@@ -4,13 +4,12 @@
 #define TAG "qcom-ice"
 #include"qcom-ice.h"
 
-static bool qcom_ice_use_wrapped_keys;
-REGISTER_CMDLINE(qcom_ice_wrapped_keys){
-	.key="qcom_ice.use_wrapped_keys",
-	.type=cmd_cb_bool,
-	.target.boolean=&qcom_ice_use_wrapped_keys,
-	.val_len=sizeof(qcom_ice_use_wrapped_keys),
-};
+/*
+ * Hardware-wrapped keys are always preferred: Android FBE on HWKM v2 parts uses
+ * them, and the HWKM path below still falls back to legacy key programming when
+ * the hardware or the SCM wrapped-key calls are absent. Not a cmdline option.
+ */
+static const bool qcom_ice_use_wrapped_keys=true;
 
 static bool qcom_ice_range_valid(const qcom_ice*ice,size_t offset,size_t width){
 	return ice&&offset<=ice->length&&width<=ice->length-offset;
@@ -147,8 +146,8 @@ int qcom_ice_check_supported(qcom_ice*ice){
 		dev_warn(ice->dev,"ICE register resource is too small for HWKM");
 		return ERANGE;
 	}
-	if(qcom_ice_use_wrapped_keys&&!ice->use_hwkm)
-		dev_warn(ice->dev,"wrapped keys requested but HWKM SCM calls are unavailable");
+	if(ice->hwkm_version==QCOM_ICE_HWKM_V2&&!ice->use_hwkm)
+		dev_warn(ice->dev,"HWKM v2 present but wrapped-key SCM calls are unavailable");
 	if(ice->use_hwkm)mode=" using HWKM";
 	else if(ice->hwkm_version)mode=" with HWKM disabled";
 	dev_info(ice->dev,"Qualcomm ICE %u.%u.%u%s",major,minor,step,mode);
