@@ -145,7 +145,12 @@ static void qcom_qtee_query_init(void){
 	if(metadata){
 		native->metadata.fbe_unlock=fbe;
 		native->keymint.metadata_data=&native->metadata;
-		if(fbe)native->keymint.fbe=qcom_keymint_fbe_probe;
+		if(fbe){
+			char ce[3];
+			/* Opt-in CE (credential) unlock: needs Weaver + fbe_conversions>=4. */
+			native->metadata.ce_probe=cmdline_get_value(ce,sizeof(ce),"qcom_qtee.ce")&&!strcmp(ce,"1");
+			native->keymint.fbe=qcom_keymint_fbe_probe;
+		}
 		else native->keymint.metadata=qcom_keymint_metadata_probe;
 	}
 	native->scm=qcom_scm_state_acquire(true);

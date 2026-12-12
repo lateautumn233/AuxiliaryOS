@@ -26,6 +26,10 @@ extern int qcom_qtee_pool_create(qcom_qtee_pool**pool,const qcom_qtee_ram_ops*op
 extern int qcom_qtee_pool_destroy(qcom_qtee_pool*pool);
 /* A nonzero ID on failure identifies retained memory requiring release. */
 extern int qcom_qtee_ram_create(qcom_qtee_pool*pool,const void*image,size_t size,uint32_t*id);
+/* Writable object preloaded with image bytes (GP memref IN|OUT buffers). */
+extern int qcom_qtee_ram_create_rw(qcom_qtee_pool*pool,const void*image,size_t size,uint32_t*id);
+extern int qcom_qtee_ram_create_shared(qcom_qtee_pool*pool,size_t size,uint32_t*id);
+extern int qcom_qtee_ram_read(qcom_qtee_pool*pool,uint32_t id,void*out,size_t length);
 extern int qcom_qtee_listener_create(qcom_qtee_pool*pool,qcom_qtee_listener listener,uint32_t*id);
 extern int qcom_qtee_object_retain(qcom_qtee_pool*pool,uint32_t id);
 extern int qcom_qtee_object_release(qcom_qtee_pool*pool,uint32_t id);

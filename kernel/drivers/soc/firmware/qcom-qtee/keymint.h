@@ -34,6 +34,13 @@ typedef struct qcom_keymint_input{
 	uint8_t encrypted[QCOM_KEYMINT_ENCRYPTED_MAX];
 	size_t blob_size,encrypted_size;
 	bool decrypt,convert,configure;
+	/* Omit the APPLICATION_ID begin tag (keys created without an app id, e.g.
+	 * the synthetic_password protector keystore key). */
+	bool no_appid;
+	/* Appended to APPLICATION_ID after the 64-byte secdiscardable hash: the
+	 * vold ce/0 KeyStorage auth secret. 0 for DE/metadata (empty auth). */
+	uint8_t secret[48];
+	size_t secret_len;
 	bool*conversion_attempted;
 	int(*metadata)(void*data,const uint8_t*wrapped,size_t size);
 	/* Like metadata, but handed the still-open session and HAL so it can unwrap
@@ -47,6 +54,9 @@ typedef struct qcom_keymint_metadata{
 	bool retained;
 	/* FBE probe: the read-only view decrypting userdata, and the key source. */
 	bool fbe_unlock;
+	/* Also drive the CE (user 0 credential) unlock through Weaver + the synthetic
+	 * password after the DE roles are up. Off by default (preserves upstream). */
+	bool ce_probe;
 }qcom_keymint_metadata;
 
 extern int qcom_keymint_metadata_probe(void*data,const uint8_t*wrapped,size_t size);
@@ -85,6 +95,12 @@ extern int qcom_keymint_gate_locked(qcom_qtee_session*session,uint32_t app,const
 extern int qcom_keymint_unwrap(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
 /* As qcom_keymint_unwrap but assumes the caller already holds the session. */
 extern int qcom_keymint_unwrap_locked(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*operation);
+/* AES-256-GCM decrypt a blob with a keystore key, returning the plaintext. */
+extern int qcom_keymint_gcm_decrypt(qcom_qtee_session*session,uint32_t hal,const qcom_keymint_input*input,
+	uint8_t*out,size_t cap,size_t*out_len);
+/* Convert a software-decrypted storage key to the 100-byte wrapped FBE key. */
+extern int qcom_keymint_convert_key(qcom_qtee_session*session,uint32_t hal,const uint8_t*storage_key,size_t len,
+	uint8_t wrapped[100],size_t*wrapped_size);
 extern int qcom_keymint_gate(qcom_qtee_session*session,uint32_t app,const qcom_keymint_input*input);
 
 #endif
