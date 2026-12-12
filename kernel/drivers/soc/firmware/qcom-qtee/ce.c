@@ -62,15 +62,6 @@ static uint32_t get_be32(const uint8_t*p){
 	return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
 }
 
-static void hex_encode(const uint8_t*data,size_t len,char*out){
-	static const char hex[]="0123456789abcdef";
-	for(size_t i=0;i<len;i++){
-		out[i*2U]=hex[data[i]>>4];
-		out[i*2U+1U]=hex[data[i]&15U];
-	}
-	out[len*2U]=0;
-}
-
 static int file_read_at_cb(void*ctx,uint64_t off,void*buf,size_t len){
 	file*f=ctx;
 	if(!f||off>(uint64_t)INT64_MAX)return EINVAL;
@@ -219,7 +210,7 @@ static int read_spblob_body(
  */
 int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*data_root,
 	uint8_t disk_key_out[SP_SP800_SIZE]){
-	char pin[32]={0},alias[64]={0},hex[SP_SP800_SIZE*2U+1U]={0};
+	char pin[32]={0},alias[64]={0};
 	uint64_t handle=0;
 	uint8_t log_n=0,log_r=0,log_p=0;
 	uint8_t salt[64]={0},token[SP_PASSWORD_TOKEN_SIZE]={0};
@@ -303,8 +294,7 @@ int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*da
 	/* v3: disk_key = SP800(secret_key, "fbe-key", context). */
 	r=sp_sp800_derive(secret_key,secret_len,"fbe-key",SP_CONTEXT,disk_key);
 	if(r)goto out;
-	hex_encode(disk_key,sizeof(disk_key),hex);
-	log_info("CE weaver DISK KEY derived sp800=%s", hex);
+	log_info("CE weaver disk key derived");
 	memcpy(disk_key_out,disk_key,sizeof(disk_key));
 out:
 	if(sp_blob){crypto_memzero(sp_blob,QCOM_KEYMINT_LIMIT);free(sp_blob);}
@@ -322,6 +312,5 @@ out:
 	crypto_memzero(secret_key,sizeof(secret_key));
 	crypto_memzero(disk_key,sizeof(disk_key));
 	crypto_memzero(alias,sizeof(alias));
-	crypto_memzero(hex,sizeof(hex));
 	return r;
 }

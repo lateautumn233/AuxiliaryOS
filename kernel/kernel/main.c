@@ -354,7 +354,8 @@ void kernel_main(void){
 
 	// call cmdline parameters setup
 	if(cmdline_get_length()>0)
-		log_info("Command line: %s",cmdline_get());
+		log_info("Command line: %s",strstr(cmdline_get(),"qcom_qtee.pin=")?
+			"[redacted]":cmdline_get());
 
 	cmdline_call_setup(INITDATA_CMDLINE);
 	security_init();
