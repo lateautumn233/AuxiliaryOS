@@ -59,6 +59,9 @@ typedef struct qcom_keymint_metadata{
 	bool ce_probe;
 }qcom_keymint_metadata;
 
+typedef int (*qcom_ce_action)(qcom_qtee_session*,uint32_t,void*);
+extern int qcom_qtee_ce_query(qcom_qtee_session*s,qcom_ce_action action,void*data);
+extern int qcom_qtee_native_ce(qcom_ce_action action,void*data);
 extern int qcom_keymint_metadata_probe(void*data,const uint8_t*wrapped,size_t size);
 extern int qcom_keymint_fbe_probe(qcom_qtee_session*session,uint32_t hal,void*data,const uint8_t*wrapped,size_t size);
 extern int qcom_keymint_encode(uint32_t command,const qcom_keymint_input*input,

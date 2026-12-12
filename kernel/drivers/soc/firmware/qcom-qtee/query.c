@@ -120,6 +120,24 @@ bool qcom_qtee_app_query_ready(const char*query,struct gendisk*disk){
 	return qcom_qtee_is_app_query(query)&&disk&&qcom_ufs_readonly_ready(disk);
 }
 
+/* No live HAL or shared buffers are kept while the UI waits for a PIN. */
+int qcom_qtee_native_ce(qcom_ce_action action,void*data){
+	qcom_qtee_native*native=zalloc(sizeof(*native));
+	if(!native)return ENOMEM;
+	native->scm=qcom_scm_state_acquire(true);
+	if(!native->scm){free(native);return ENODEV;}
+	int r=qcom_qtee_session_open(&native->session,&native_ops,native);
+	if(!r)r=qcom_qtee_ce_query(&native->session,action,data);
+	int cleanup=qcom_qtee_session_close(&native->session);
+	if(native->session.in.data||native->session.out.data){
+		log_error("CE shared memory still owned by QTEE");
+		return EBUSY;
+	}
+	qcom_scm_state_release(native->scm);
+	free(native);
+	return r?:cleanup;
+}
+
 static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;

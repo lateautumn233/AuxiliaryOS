@@ -13,6 +13,11 @@
 #include<kernel/core/log.h>
 #include<kernel/crypt/crypto.h>
 struct optical_super;
+#include<linux/aux-fbe.h>
+#include<kernel/mm/vma.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/perm.h>
+#include<sys/mount.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -229,36 +234,162 @@ out:
 	return r;
 }
 
+static int unlock_de(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metadata*m,
+	blk_crypto_readonly*v,file*root){
+	struct optical_super*super=root->fs->userdata;
+	uint8_t uuid[16];
+	int r=f2fs_get_uuid(root,uuid);
+	if(!r)r=unlock_de_role(s,hal,m,v,root,super,uuid,"unencrypted/key","de-system");
+	if(!r)r=unlock_de_role(s,hal,m,v,root,super,uuid,"misc/vold/user_keys/de/0","de-user0");
+	if(!r)r=verify_read(root,"system_de/0",NULL);
+	return r;
+}
+
+/* One boot-time userdata view. The mount pins the source until its last
+ * handle closes. No PIN or active HAL is stored between requests. */
+static struct {
+	fs_driver driver;
+	fs_driver*f2fs;
+	qcom_keymint_metadata metadata;
+	blk_crypto_readonly*view;
+	qcom_qtee_session*boot_session;
+	uint32_t boot_hal;
+	void*root_node;
+	bool unlocked;
+	bool stopped;
+} userdata;
+static mutex ce_lock=mutex_initiator("userdata-ce");
+
+typedef struct ce_request{
+	file*root;
+	aux_fbe_pin pin;
+}ce_request;
+
+static int unlock_ce(qcom_qtee_session*s,uint32_t hal,void*data){
+	ce_request*req=data;
+	uint8_t disk_key[32]={0};
+	int r=qcom_keymint_ce_weaver_unlock(s,hal,req->root,req->pin.digits,disk_key);
+	crypto_memzero(&req->pin,sizeof(req->pin));
+	if(!r)r=unlock_ce_software(s,hal,&userdata.metadata,userdata.view,req->root,
+		req->root->fs->userdata,"misc/vold/user_keys/ce/0/current","ce-user0",
+		disk_key,sizeof(disk_key));
+	crypto_memzero(disk_key,sizeof(disk_key));
+	if(!r){
+		userdata.unlocked=true;
+		log_info("user 0 CE unlocked on read-only /android-data");
+	}
+	if(s->stopped||s->poisoned||!qcom_keymint_conversion_available(s))userdata.stopped=true;
+	return r;
+}
+
+static int userdata_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
+	if(fo->userdata!=userdata.root_node||
+		(action!=AUX_FBE_STATUS&&action!=AUX_FBE_UNLOCK))return ENOTTY;
+	if(!mm||!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+	int r=mutex_trylock(&ce_lock);
+	if(r)return r;
+	ce_request req={.root=fo};
+	if(userdata.unlocked){
+		if(action==AUX_FBE_STATUS)*result=1;
+		else r=EALREADY;
+	}else if(userdata.stopped)r=EIO;
+	else if(action==AUX_FBE_UNLOCK){
+		if(mm_copy_from_user(mm,&req.pin,value,sizeof(req.pin))){r=EFAULT;goto out;}
+		size_t n=strnlen(req.pin.digits,sizeof(req.pin.digits));
+		if(!n||n==sizeof(req.pin.digits)){r=EINVAL;goto out;}
+		for(size_t i=0;i<n;i++)if(req.pin.digits[i]<'0'||req.pin.digits[i]>'9'){
+			r=EINVAL;goto out;
+		}
+		r=qcom_qtee_native_ce(unlock_ce,&req);
+		if(r==EBUSY)userdata.stopped=true;
+	}
+out:
+	crypto_memzero(&req,sizeof(req));
+	mutex_unlock(&ce_lock);
+	return r;
+}
+
+static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
+	(void)fo;
+	if(want&PERM_WRITE)return EROFS;
+	if(want&PERM_RUN)return EACCES;
+	if(!cred->mm)return 0;
+	return !cred->uid&&perm_capable(cred,NS_CAP_SYS_ADMIN)&&
+		ns_capable(NULL,NS_CAP_SYS_ADMIN)?0:EACCES;
+}
+
+static void userdata_release(void*source){
+	(void)source;
+	int r=view_finish(&userdata.metadata,userdata.view,true,0);
+	if(!userdata.metadata.retained)blk_disk_put(userdata.metadata.disk);
+	log_info("userdata view released r=%d",r);
+}
+
+static int userdata_mount(filesystem*fs,file*root){
+	if(fs->userdata)return userdata.f2fs->fs_mount(fs,root);
+	/* Only the boot probe can supply this private source. */
+	if(fs->source!=&userdata||!userdata.boot_session)return EPERM;
+	fs->source=&userdata.view->disk;
+	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC;
+	int r=userdata.f2fs->fs_mount(fs,root);
+	if(r)return r;
+	r=unlock_de(userdata.boot_session,userdata.boot_hal,&userdata.metadata,userdata.view,root);
+	if(r){
+		userdata.f2fs->fs_close(root);
+		return r;
+	}
+	userdata.root_node=root->userdata;
+	fs->source_release=userdata_release;
+	return 0;
+}
+
+static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metadata*m,
+	blk_crypto_readonly*v){
+	file*target=NULL;
+	if(!qcom_keymint_conversion_available(s))return EALREADY;
+	userdata.f2fs=fs_driver_lookup("f2fs");
+	if(!userdata.f2fs)return ENODEV;
+	userdata.driver=*userdata.f2fs;
+	strlcpy(userdata.driver.name,"android-data",sizeof(userdata.driver.name));
+	userdata.driver.fs_probe=NULL;
+	userdata.driver.fs_mount=userdata_mount;
+	userdata.driver.fs_permission=userdata_permission;
+	userdata.driver.fs_ioctl=userdata_ioctl;
+	int r=fs_driver_register(&userdata.driver);
+	if(r)return r;
+	r=file_mkdir(filesystem_get_root(),&target,AUX_FBE_ROOT+1,0700);
+	if(r)return r;
+	userdata.view=v;
+	userdata.metadata=*m;
+	userdata.boot_session=s;
+	userdata.boot_hal=hal;
+	r=filesystem_mount_ex(target,"android-data","userdata",&userdata,
+		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted",NULL);
+	userdata.boot_session=NULL;
+	userdata.boot_hal=0;
+	if(!r){
+		/* Transfer the disk reference to the mount. */
+		m->disk=NULL;
+		log_info("DE ready on /android-data; waiting for userspace CE unlock");
+	}
+	file_close(target);
+	return r;
+}
+
 int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint8_t*wrapped,size_t size){
 	qcom_keymint_metadata*m=data;
 	blk_crypto_readonly*v=NULL;
-	file*data_root=NULL;
-	struct optical_super*super=NULL;
-	uint8_t fs_uuid[16]={0};
+	file*root=NULL;
 	bool bound=false;
 	int r=view_start(m,wrapped,size,&v,&bound);
-	if(!r)r=f2fs_mount_readonly(&v->disk,&data_root);
-	if(!r){
-		super=data_root->fs?data_root->fs->userdata:NULL;
-		if(!super)r=EUCLEAN;
-	}
-	if(!r)r=f2fs_get_uuid(data_root,fs_uuid);
-	/* System DE, then user 0 DE: each needs one conversion of the per-boot budget. */
-	if(!r)r=unlock_de_role(s,hal,m,v,data_root,super,fs_uuid,"unencrypted/key","de-system");
-	if(!r)r=unlock_de_role(s,hal,m,v,data_root,super,fs_uuid,"misc/vold/user_keys/de/0","de-user0");
-	if(!r)r=verify_read(data_root,"system_de/0",NULL);
 	if(!r&&m->ce_probe){
-		/* Phase 2: Weaver -> synthetic password -> CE disk key, then unlock the
-		 * vold ce/0 KeyStorage key and load it into the volume keyring. */
-		uint8_t disk_key[32]={0};
-		r=qcom_keymint_ce_weaver_unlock(s,hal,data_root,disk_key);
-		if(!r)r=unlock_ce_software(s,hal,m,v,data_root,super,
-			"misc/vold/user_keys/ce/0/current","ce-user0",disk_key,sizeof(disk_key));
-		if(!r)r=verify_read(data_root,"system_ce/0",NULL);
-		crypto_memzero(disk_key,sizeof(disk_key));
+		r=publish_userdata(s,hal,m,v);
+		if(!r)return 0;
+	}else if(!r){
+		r=f2fs_mount_readonly(&v->disk,&root);
+		if(!r)r=unlock_de(s,hal,m,v,root);
+		if(root)file_close(root);
 	}
-	if(data_root)file_close(data_root);
-	crypto_memzero(fs_uuid,sizeof(fs_uuid));
 	r=view_finish(m,v,bound,r);
 	log_info("fbe read-only continuation r=%d",r);
 	return r;

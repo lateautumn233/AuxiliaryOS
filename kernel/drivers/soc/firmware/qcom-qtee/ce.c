@@ -5,9 +5,7 @@
 #include"sqlite-ro.h"
 #include"sp-crypto.h"
 #include"gpese.h"
-#include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
-#include<kernel/core/spinlock.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/fs/filesystem.h>
@@ -16,47 +14,6 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-
-/*
- * PIN interface. The CE unlock needs the user's lock-screen PIN, but it must
- * not be baked into the kernel cmdline in production. AuxiliaryOS userspace
- * stages the PIN here (out of band) before driving the CE unlock, and clears
- * it afterwards. qcom_qtee.pin on the cmdline remains only as a test feeder
- * used when userspace has staged nothing.
- */
-static spinlock ce_pin_lock=spinlock_initiator;
-static char ce_pin[64];
-static size_t ce_pin_len;
-
-int qcom_keymint_ce_set_pin(const char*pin,size_t len){
-	if(!pin||!len||len>=sizeof(ce_pin))return EINVAL;
-	for(size_t i=0;i<len;i++)if((unsigned char)pin[i]<' '||(unsigned char)pin[i]==0x7f)return EINVAL;
-	spinlock_lock(&ce_pin_lock);
-	memcpy(ce_pin,pin,len);
-	ce_pin[len]=0;
-	ce_pin_len=len;
-	spinlock_unlock(&ce_pin_lock);
-	return 0;
-}
-
-void qcom_keymint_ce_clear_pin(void){
-	spinlock_lock(&ce_pin_lock);
-	crypto_memzero(ce_pin,sizeof(ce_pin));
-	ce_pin_len=0;
-	spinlock_unlock(&ce_pin_lock);
-}
-
-/* Copy the staged PIN out for the unlock, falling back to the cmdline feeder
- * when userspace has not staged one. out must be zero-terminated capacity cap. */
-static int ce_pin_take(char*out,size_t cap){
-	int r=ENOENT;
-	spinlock_lock(&ce_pin_lock);
-	if(ce_pin_len>=cap)r=EMSGSIZE;
-	else if(ce_pin_len){memcpy(out,ce_pin,ce_pin_len+1U);r=0;}
-	spinlock_unlock(&ce_pin_lock);
-	if(r==ENOENT&&cmdline_get_value(out,cap,"qcom_qtee.pin")&&out[0])r=0;
-	return r;
-}
 
 static uint32_t get_be32(const uint8_t*p){
 	return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
@@ -209,8 +166,8 @@ static int read_spblob_body(
  * is the remaining P2 sub-step.
  */
 int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*data_root,
-	uint8_t disk_key_out[SP_SP800_SIZE]){
-	char pin[32]={0},alias[64]={0};
+	const char*pin,uint8_t disk_key_out[SP_SP800_SIZE]){
+	char alias[64]={0};
 	uint64_t handle=0;
 	uint8_t log_n=0,log_r=0,log_p=0;
 	uint8_t salt[64]={0},token[SP_PASSWORD_TOKEN_SIZE]={0};
@@ -227,14 +184,9 @@ int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*da
 	size_t plens[1];
 	qcom_keymint_input*in=NULL;
 	int r;
-	if(!session||!hal||!data_root||!disk_key_out)return EINVAL;
+	if(!session||!hal||!data_root||!pin||!*pin||!disk_key_out)return EINVAL;
 	r=sp_crypto_selftest();
 	if(r){log_error("CE sp-crypto selftest r=%d",r);goto out;}
-	r=ce_pin_take(pin,sizeof(pin));
-	if(r){
-		log_error("CE weaver: no PIN supplied (stage via qcom_keymint_ce_set_pin or qcom_qtee.pin) r=%d",r);
-		goto out;
-	}
 	r=query_locksettings_handle(data_root,&handle);
 	if(r){log_error("CE weaver sp-handle r=%d",r);goto out;}
 	log_info("CE weaver handle=%016llx",(unsigned long long)handle);
@@ -299,7 +251,6 @@ int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*da
 out:
 	if(sp_blob){crypto_memzero(sp_blob,QCOM_KEYMINT_LIMIT);free(sp_blob);}
 	if(in){crypto_memzero(in,sizeof(*in));free(in);}
-	crypto_memzero(pin,sizeof(pin));
 	crypto_memzero(salt,sizeof(salt));
 	crypto_memzero(token,sizeof(token));
 	crypto_memzero(wk_hash,sizeof(wk_hash));

@@ -25,8 +25,8 @@ static int open_service(qcom_qtee_session*s,uint32_t env,uint32_t uid,uint32_t*o
 	return r;
 }
 
-int qcom_qtee_metadata_query(qcom_qtee_session *s,
-			    const qcom_keymint_input *input)
+static int app_query(qcom_qtee_session*s,const qcom_keymint_input*input,
+	qcom_ce_action action,void*data)
 {
 	static const char name[] = "keymaster64";
 	static const char *const phases[] = {
@@ -40,7 +40,8 @@ int qcom_qtee_metadata_query(qcom_qtee_session *s,
 	r = qcom_keymint_session_enter(s);
 	if (r)
 		return r;
-	if (s->pool || !input || (!input->metadata && !input->fbe) || !input->decrypt || !input->convert) {
+	if (s->pool || s->stopped || s->poisoned ||
+	    (!action && (!input || (!input->metadata && !input->fbe) || !input->decrypt || !input->convert))) {
 		r = EINVAL;
 		goto done;
 	}
@@ -67,7 +68,16 @@ int qcom_qtee_metadata_query(qcom_qtee_session *s,
 	if (r)
 		goto out;
 	app = args[1].object;
-	r = app ? qcom_keymint_gate_locked(s, app, input) : EPROTO;
+	if(!app){r=EPROTO;goto out;}
+	if(action){
+		uint32_t hal=0;
+		r=open_service(s,app,150,&hal,"keymint-hal-open");
+		if(!r)r=action(s,hal,data);
+		if(hal&&!s->poisoned&&!s->stopped){
+			cleanup=invoke(s,"keymint-hal-release",hal,0xffff,NULL,0);
+			if(!r)r=cleanup;
+		}
+	}else r=qcom_keymint_gate_locked(s,app,input);
 out:
 	objects[0] = app;
 	objects[1] = client;
@@ -82,4 +92,13 @@ out:
 done:
 	qcom_keymint_session_leave(s);
 	return r;
+}
+
+int qcom_qtee_metadata_query(qcom_qtee_session*s,const qcom_keymint_input*input){
+	return app_query(s,input,NULL,NULL);
+}
+
+int qcom_qtee_ce_query(qcom_qtee_session*s,qcom_ce_action action,void*data){
+	if(!action)return EINVAL;
+	return app_query(s,NULL,action,data);
 }
