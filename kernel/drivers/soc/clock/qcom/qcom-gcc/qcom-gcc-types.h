@@ -113,6 +113,7 @@
 #define QCOM_GDSC_SW_RESET           BIT(7)
 #define QCOM_GDSC_AON_RESET          BIT(8)
 #define QCOM_GDSC_NO_RET_PERIPH      BIT(9)
+#define QCOM_GDSC_CLEAR_BOOT_RETENTION BIT(10)
 
 enum qcom_gcc_clock_type{
 	QCOM_CLK_FIRMWARE,

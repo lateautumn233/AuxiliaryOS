@@ -242,7 +242,8 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 			(desc->pwrsts&~(QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_RET|QCOM_GDSC_PWRSTS_ON))||
 			!(desc->pwrsts&QCOM_GDSC_PWRSTS_ON)||(desc->parent>=0&&(unsigned)desc->parent>=profile->num_gdscs)||
 			(desc->flags&~(QCOM_GDSC_VOTABLE|QCOM_GDSC_ALWAYS_ON|QCOM_GDSC_RETAIN_FF|QCOM_GDSC_POLL_CFG|QCOM_GDSC_HW_CTRL|
-			QCOM_GDSC_HW_TRIGGER|QCOM_GDSC_CLAMP_IO|QCOM_GDSC_SW_RESET|QCOM_GDSC_AON_RESET|QCOM_GDSC_NO_RET_PERIPH))||
+			QCOM_GDSC_HW_TRIGGER|QCOM_GDSC_CLAMP_IO|QCOM_GDSC_SW_RESET|QCOM_GDSC_AON_RESET|QCOM_GDSC_NO_RET_PERIPH|
+			QCOM_GDSC_CLEAR_BOOT_RETENTION))||
 			(!desc->collapse_ctrl)!=(!desc->collapse_mask)||
 			((desc->flags&(QCOM_GDSC_CLAMP_IO|QCOM_GDSC_AON_RESET))&&!desc->clamp_io)||
 			((desc->flags&QCOM_GDSC_AON_RESET)&&!(desc->flags&QCOM_GDSC_CLAMP_IO))

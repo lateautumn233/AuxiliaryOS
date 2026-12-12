@@ -416,6 +416,8 @@ static int qcom_gdsc_power_off(power_domain*domain){
 	qcom_gcc_domain*gdsc=domain?domain->private:NULL;
 	const qcom_gcc_gdsc_desc*desc;
 	bool hwctrl_off=false,logic_off=false,memory_off=false;
+	uint32_t inherited=0;
+	const uint32_t boot_mask=QCOM_GDSC_RETAIN_FF_ENABLE|QCOM_GDSC_HW_CONTROL;
 	int cleanup,r;
 	if(unlikely(!gdsc||!gdsc->owner||(desc=gdsc->desc)==NULL))return EINVAL;
 	if(desc->flags&QCOM_GDSC_ALWAYS_ON)return 0;
@@ -432,6 +434,14 @@ static int qcom_gdsc_power_off(power_domain*domain){
 	if((desc->pwrsts&QCOM_GDSC_PWRSTS_OFF)&&(r=qcom_gdsc_memory(gdsc,false))!=0)goto rollback;
 	memory_off=!!(desc->pwrsts&QCOM_GDSC_PWRSTS_OFF);
 	if(desc->pwrsts==(QCOM_GDSC_PWRSTS_RET|QCOM_GDSC_PWRSTS_ON))return 0;
+	/* A domain adopted while powered can still be under hardware control.
+	 * Keep the inherited vote intact until its last user requests power off. */
+	if((desc->flags&QCOM_GDSC_CLEAR_BOOT_RETENTION)&&!gdsc->configured){
+		uint32_t before;
+		if((r=qcom_gcc_read(gdsc->owner,desc->bank,desc->gdscr,&before)))goto rollback;
+		if((r=qcom_gcc_update(gdsc->owner,desc->bank,desc->gdscr,boot_mask,0)))goto rollback;
+		inherited=before&boot_mask;
+	}
 	if((r=qcom_gdsc_logic(gdsc,false))!=0)goto rollback;
 	logic_off=true;
 	if((desc->flags&QCOM_GDSC_CLAMP_IO)&&(r=qcom_gdsc_clamp(gdsc,true))!=0)goto rollback;
@@ -442,6 +452,7 @@ rollback:
 		cleanup=qcom_gdsc_logic(gdsc,true);
 		if(cleanup)dev_warn(gdsc->owner->dev,"%s failed to restore power after shutdown error: %s",desc->name,strerror(cleanup));
 	}
+	if(inherited)(void)qcom_gcc_update(gdsc->owner,desc->bank,desc->gdscr,boot_mask,inherited);
 	if(memory_off)(void)qcom_gdsc_memory(gdsc,true);
 	if(hwctrl_off)(void)qcom_gdsc_hwctrl(gdsc,true);
 	return r;

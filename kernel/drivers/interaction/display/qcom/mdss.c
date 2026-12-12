@@ -1615,6 +1615,26 @@ static int qcom_mdss_probe(device*dev){
 		if(!mdss->firmware_wq){r=errno?:ENOMEM;goto fail;}
 		dev_dbg(dev,"keeping the firmware's scanout on interfaces %#x",mdss->firmware_scanout);
 	}else if((r=mdss_quiesce_firmware_panel(mdss))!=0)goto fail;
+	/*
+	 * Sun's downstream SDE has no core reset in DT. The previous OS can
+	 * leave a retained command pipeline even with no active scanout.
+	 * Drop the boot hold only after quiescing the panel, then let the
+	 * domain provider discard that state before the first CTL flush.
+	 */
+	if(!mdss->reset&&!mdss->firmware_scanout&&mdss->gdsc_on){
+		power_domain*domain=mdss->gdsc->domain;
+		device*provider=domain->provider->dev;
+
+		if(provider&&domain->id==0&&of_is_compatible(&provider->of,"qcom,sun-dispcc")){
+			mdss_disable_clocks(mdss);
+			power_domain_boot_handoff_complete(dev);
+			if((r=power_domain_power_off(mdss->gdsc))!=0)goto fail;
+			mdss->gdsc_on=false;
+			if((r=power_domain_power_on(mdss->gdsc))!=0)goto fail;
+			mdss->gdsc_on=true;
+			dev_dbg(dev,"cycled MDSS core domain for cold SDE takeover");
+		}
+	}
 	if(mdss->reset&&!mdss->firmware_scanout){
 		/* The reset stops any firmware scanout; drop the boot framebuffer that relies on it. */
 		if((r=display_remove_firmware_framebuffers(dev))!=0)goto fail;

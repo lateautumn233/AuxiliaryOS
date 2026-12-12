@@ -320,7 +320,7 @@ static const qcom_gcc_reset_desc sm8750_disp_resets[3]={
 	[2]={0xc000U,0U,0x0U,1U,0U,true},
 };
 static const qcom_gcc_gdsc_desc sm8750_disp_gdscs[2]={
-	[0]={"mdss_gdsc",0x9000U,0x0U,0x0U,0x0U,0x0U,NULL,0,0U,5U,2U,2U,15U,-1,0U,0U,0U,0U,false},
+	[0]={"mdss_gdsc",0x9000U,0x0U,0x0U,0x0U,0x0U,NULL,QCOM_GDSC_CLEAR_BOOT_RETENTION,0U,5U,2U,2U,15U,-1,0U,0U,0U,0U,false},
 	[1]={"mdss_int2_gdsc",0xb000U,0x0U,0x0U,0x0U,0x0U,NULL,QCOM_GDSC_RETAIN_FF | QCOM_GDSC_POLL_CFG | QCOM_GDSC_HW_CTRL,0U,5U,2U,2U,15U,-1,0U,0U,0U,0U,false},
 };
 static const uint32_t sm8750_disp_gdsc_cxcs[]={
