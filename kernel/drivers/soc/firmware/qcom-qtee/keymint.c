@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qcom-keymint"
 #include"keymint.h"
+#include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/crypt/crypto.h>
 #include<errno.h>
@@ -308,11 +309,22 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	return 0;
 }
 
-static bool boot_conversion_used;
-
+/*
+ * Each 0x311d storage-key conversion touches the reviewed RPMB exception, so by
+ * default only one is permitted per boot (metadata). Reading FBE DE/CE keys
+ * needs one conversion per role; an operator opts in with
+ * qcom_qtee.fbe_conversions=N (metadata + the roles to unlock), default 1.
+ */
+static uint32_t boot_conversions_used;
+static uint32_t conversion_budget=1;
+REGISTER_CMDLINE(qcom_qtee_fbe_conversions){
+	.key="qcom_qtee.fbe_conversions=",.type=cmd_cb_unsigned,
+	.target.uint32=&conversion_budget,.val_len=sizeof(conversion_budget),
+	.min.uint32=1,.max.uint32=4,
+};
 
 bool qcom_keymint_conversion_available(qcom_qtee_session*s){
-	return s&&s->ops&&!__atomic_load_n(&boot_conversion_used,__ATOMIC_ACQUIRE);
+	return s&&s->ops&&__atomic_load_n(&boot_conversions_used,__ATOMIC_ACQUIRE)<conversion_budget;
 }
 
 static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
@@ -327,7 +339,13 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inp
 	if(!r)r=bytes(&c,23,op->plaintext,op->plaintext_size);
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
-	if(!r&&__atomic_exchange_n(&boot_conversion_used,true,__ATOMIC_ACQ_REL))r=EALREADY;
+	if(!r){
+		/* Reserve one unit of the boot conversion budget, rolling back if none left. */
+		if(__atomic_fetch_add(&boot_conversions_used,1,__ATOMIC_ACQ_REL)>=conversion_budget){
+			__atomic_fetch_sub(&boot_conversions_used,1,__ATOMIC_ACQ_REL);
+			r=EALREADY;
+		}
+	}
 	if(!r){
 		if(input->conversion_attempted)*input->conversion_attempted=true;
 		r=send_request(s,hal,QCOM_KEYMINT_CONVERT,op->request,c.at,op->response,&size);
