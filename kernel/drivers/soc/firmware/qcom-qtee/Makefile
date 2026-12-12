@@ -8,3 +8,4 @@ target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/keymint-source.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/metadata.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/sqlite-ro.c.o
+target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/sp-crypto.c.o
