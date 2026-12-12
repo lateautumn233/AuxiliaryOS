@@ -177,8 +177,13 @@ static int gp_transceive(
 	/* rspHeader = memrefOutSz1..4 (4x u32) then retValue, retOrigin.  param1
 	 * (output memref) actual size is memrefOutSz2 at rsphdr+4. */
 	got=qcom_qtee_read32(rsphdr+4);
-	if(!got||got>RESP_MAX)got=RESP_MAX;
-	if(got>resp_cap)got=resp_cap;
+	if(qcom_qtee_read32(rsphdr+16)){
+		log_error("gpese transceive ret=%#x origin=%u",qcom_qtee_read32(rsphdr+16),
+			qcom_qtee_read32(rsphdr+20));
+		r=EREMOTEIO;
+		goto release_out;
+	}
+	if(got<2U||got>RESP_MAX||got>resp_cap){r=EPROTO;goto release_out;}
 	r=qcom_qtee_ram_read(s->pool,out_obj,resp,got);
 	if(r){log_error("gpese transceive readback r=%d",r);goto release_out;}
 	*resp_len=got;

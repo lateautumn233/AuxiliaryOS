@@ -16,6 +16,7 @@ typedef struct ram_object{
 	ram_kind kind;
 	qcom_qtee_listener listener;
 	qcom_qtee_buffer buffer;
+	bool writable;
 	size_t length; /* logical size handed to create; <= buffer.size */
 }ram_object;
 
@@ -83,7 +84,7 @@ int qcom_qtee_pool_destroy(qcom_qtee_pool*p){
 
 /* Create a RAM image object. image may be NULL for a zero-filled shared buffer
  * (GP memref OUT); otherwise its first size bytes are preloaded. */
-static int ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
+static int ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id,bool writable){
 	ram_object*o;
 	int r,cleanup;
 	if(!id)return EINVAL;
@@ -106,6 +107,7 @@ static int ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id)
 	if(image)memcpy(o->buffer.data,image,size);
 	o->kind=RAM_IMAGE;
 	o->length=size;
+	o->writable=writable;
 	*id=o->id;
 out:
 	mutex_unlock(&p->lock);
@@ -114,18 +116,18 @@ out:
 
 int qcom_qtee_ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
 	if(!image)return EINVAL;
-	return ram_create(p,image,size,id);
+	return ram_create(p,image,size,id,false);
 }
 
 /* A writable object preloaded with image bytes (GP memref IN|OUT buffers). */
 int qcom_qtee_ram_create_rw(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
 	if(!image)return EINVAL;
-	return ram_create(p,image,size,id);
+	return ram_create(p,image,size,id,true);
 }
 
 /* A zero-filled writable object (GP memref OUT). */
 int qcom_qtee_ram_create_shared(qcom_qtee_pool*p,size_t size,uint32_t*id){
-	return ram_create(p,NULL,size,id);
+	return ram_create(p,NULL,size,id,true);
 }
 
 /* Copy out the backing bytes of a RAM/image object after QTEE has written it.
@@ -215,7 +217,7 @@ static int map_object(qcom_qtee_pool*p,uint32_t id,uint64_t*address,size_t*size,
 	map->kind=RAM_MAPPING,map->parent=id;
 	o->pins++;
 	*address=o->buffer.address,*size=o->buffer.size,*map_id=map->id;
-	*perms=QCOM_SCM_PERM_READ;
+	*perms=QCOM_SCM_PERM_READ|(o->writable?QCOM_SCM_PERM_WRITE:0);
 	r=0;
 out:
 	mutex_unlock(&p->lock);
