@@ -14,6 +14,10 @@
 
 static mount_manager_ui mount_manager_main;
 
+static enum aux_lv_app_back_result mount_manager_back(void*opaque){
+	return mount_manager_ui_back(opaque)?AUX_LV_APP_BACK_HANDLED:AUX_LV_APP_BACK_UNHANDLED;
+}
+
 static void mount_manager_cleanup(void*opaque){
 	mount_manager_ui_destroy(opaque);
 }
@@ -58,6 +62,7 @@ int main(int argc,char**argv){
 		.domain="mount-manager",
 		.title=N_("Mounts"),
 		.build=mount_manager_ui_build,
+		.back=mount_manager_back,
 		.event=mount_manager_ui_event,
 		.cleanup=mount_manager_cleanup,
 		.opaque=&mount_manager_main,

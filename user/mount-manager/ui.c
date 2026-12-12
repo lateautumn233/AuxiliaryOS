@@ -4,6 +4,9 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<errno.h>
+#include<fcntl.h>
+#include<unistd.h>
+#include<linux/aux-fbe.h>
 #include<linux/input-event-codes.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -91,8 +94,22 @@ static void mount_manager_reload(mount_manager_ui*ui){
 	mount_manager_build_rows(ui);
 }
 
+static int ce_open(void);
+
+static bool ce_refresh(mount_manager_ui*ui){
+	int fd=ce_open();
+	if(fd<0)lv_obj_add_flag(ui->unlock,LV_OBJ_FLAG_HIDDEN);
+	else{
+		close(fd);
+		lv_obj_remove_flag(ui->unlock,LV_OBJ_FLAG_HIDDEN);
+	}
+	return fd>=0;
+}
+
 static void mount_manager_refresh_clicked(lv_event_t*event){
-	mount_manager_reload(lv_event_get_user_data(event));
+	mount_manager_ui*ui=lv_event_get_user_data(event);
+	mount_manager_reload(ui);
+	ce_refresh(ui);
 }
 
 static void mount_manager_show_all_changed(lv_event_t*event){
@@ -103,6 +120,7 @@ static void mount_manager_show_all_changed(lv_event_t*event){
 
 static void mount_manager_dialog_close(mount_manager_ui*ui){
 	if(!ui->dialog)return;
+	if(ui->pin)lv_textarea_wipe_password(ui->pin);
 	aux_m3_dialog_close(ui->dialog);
 	ui->dialog=NULL,ui->dialog_error=NULL;
 	ui->source=NULL,ui->target=NULL,ui->type=NULL,ui->options=NULL;
@@ -114,6 +132,91 @@ static void mount_manager_cancel(lv_event_t*event){
 
 static void mount_manager_set_dialog_error(mount_manager_ui*ui,const char*text){
 	if(ui->dialog_error)lv_label_set_text(ui->dialog_error,text);
+}
+
+static void ce_dialog_deleted(lv_event_t*event){
+	mount_manager_ui*ui=lv_event_get_user_data(event);
+	if(lv_event_get_target(event)!=ui->dialog)return;
+	if(ui->ce_fd>=0)close(ui->ce_fd);
+	ui->ce_fd=-1;
+	ui->pin=NULL;
+	ui->dialog=NULL;
+	ui->dialog_error=NULL;
+	aux_lv_window*window=aux_lv_window_for_display(lv_obj_get_display(lv_event_get_target(event)));
+	if(window)(void)aux_lv_window_set_secure_input(window,false);
+}
+
+static void ce_submit(lv_event_t*event){
+	mount_manager_ui*ui=lv_event_get_user_data(event);
+	if(!ui->pin||ui->ce_fd<0)return;
+	aux_fbe_pin request={0};
+	strlcpy(request.digits,lv_textarea_get_text(ui->pin),sizeof(request.digits));
+	lv_textarea_wipe_password(ui->pin);
+	int error=0;
+	if(!request.digits[0])error=EINVAL;
+	else if(ioctl(ui->ce_fd,AUX_FBE_UNLOCK,&request)<0)error=errno;
+	explicit_bzero(&request,sizeof(request));
+	if(error&&error!=EALREADY){
+		mount_manager_set_dialog_error(ui,error==EACCES?
+			_("PIN not accepted. Wait before retrying."):strerror(error));
+		return;
+	}
+	mount_manager_dialog_close(ui);
+	lv_obj_add_flag(ui->unlock,LV_OBJ_FLAG_HIDDEN);
+	mount_manager_set_status(ui,_("Android data unlocked (read-only)"));
+}
+
+static int ce_open(void){
+	int fd=open(AUX_FBE_ROOT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(fd<0)return -1;
+	int state=ioctl(fd,AUX_FBE_STATUS,(uintptr_t)0);
+	if(state==0)return fd;
+	int error=state<0?errno:EALREADY;
+	close(fd);
+	errno=error;
+	return -1;
+}
+
+static void ce_dialog(mount_manager_ui*ui){
+	if(ui->dialog)return;
+	int fd=ce_open();
+	if(fd<0){mount_manager_set_status(ui,strerror(errno));return;}
+	aux_lv_window*window=aux_lv_window_for_display(lv_obj_get_display(ui->screen));
+	if(!window||aux_lv_window_set_secure_input(window,true)<0){
+		close(fd);
+		mount_manager_set_status(ui,_("Secure input unavailable"));
+		return;
+	}
+	ui->ce_fd=fd;
+	ui->dialog=aux_m3_dialog(NULL,_("Unlock Android data"),NULL);
+	lv_obj_add_event_cb(ui->dialog,ce_dialog_deleted,LV_EVENT_DELETE,ui);
+	lv_obj_set_height(ui->dialog,LV_MIN(aux_m3_dp(470),lv_obj_get_height(ui->screen)*9/10));
+	lv_obj_center(ui->dialog);
+	lv_obj_t*body=lv_msgbox_get_content(ui->dialog);
+	lv_obj_t*field=aux_m3_text_field(body,_("Android lock screen PIN"),"");
+	ui->pin=aux_m3_text_field_input(field);
+	lv_textarea_set_password_mode(ui->pin,true);
+	lv_textarea_set_password_show_time(ui->pin,0);
+	lv_textarea_set_accepted_chars(ui->pin,"0123456789");
+	lv_textarea_set_max_length(ui->pin,sizeof(((aux_fbe_pin*)0)->digits)-1U);
+	lv_obj_add_event_cb(ui->pin,ce_submit,LV_EVENT_READY,ui);
+	lv_obj_add_event_cb(ui->pin,mount_manager_cancel,LV_EVENT_CANCEL,ui);
+	ui->dialog_error=aux_m3_text(body,AUX_M3_TEXT_BODY_SMALL,"");
+	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
+	lv_obj_t*keyboard=lv_keyboard_create(body);
+	lv_keyboard_set_mode(keyboard,LV_KEYBOARD_MODE_NUMBER);
+	lv_keyboard_set_textarea(keyboard,ui->pin);
+	lv_obj_set_size(keyboard,lv_pct(100),aux_m3_dp(186));
+	lv_group_remove_obj(keyboard);
+	lv_obj_t*button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
+	lv_obj_add_event_cb(button,mount_manager_cancel,LV_EVENT_CLICKED,ui);
+	button=aux_m3_dialog_action(ui->dialog,_("Unlock"));
+	lv_obj_add_event_cb(button,ce_submit,LV_EVENT_CLICKED,ui);
+	lv_group_focus_obj(ui->pin);
+}
+
+static void ce_clicked(lv_event_t*event){
+	ce_dialog(lv_event_get_user_data(event));
 }
 
 static const char*mount_manager_ramdisk_error(int error){
@@ -281,11 +384,13 @@ static void mount_manager_ramdisk_dialog(mount_manager_ui*ui){
 
 void mount_manager_ui_init(mount_manager_ui*ui){
 	memset(ui,0,sizeof(*ui));
+	ui->ce_fd=-1;
 	ui->selected=MOUNT_MANAGER_SELECTED_NONE;
 }
 
 void mount_manager_ui_destroy(mount_manager_ui*ui){
 	if(!ui)return;
+	if(ui->pin)mount_manager_dialog_close(ui);
 	mount_manager_clear_rows(ui);
 	mount_manager_model_clear(&ui->model);
 }
@@ -293,6 +398,7 @@ void mount_manager_ui_destroy(mount_manager_ui*ui){
 void mount_manager_ui_build(lv_obj_t*screen,void*opaque){
 	mount_manager_ui*ui=opaque;
 	lv_obj_t*bar,*page,*footer,*button;
+	if(ui->pin)mount_manager_dialog_close(ui);
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
@@ -313,6 +419,9 @@ void mount_manager_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	ui->show_all=aux_m3_chip(footer,NULL,_("Show all"),true);
 	lv_obj_add_event_cb(ui->show_all,mount_manager_show_all_changed,LV_EVENT_VALUE_CHANGED,ui);
+	ui->unlock=aux_m3_button(footer,AUX_M3_BUTTON_TONAL,NULL,_("Unlock Android data"));
+	lv_obj_add_event_cb(ui->unlock,ce_clicked,LV_EVENT_CLICKED,ui);
+	bool locked=ce_refresh(ui);
 	ui->status=aux_m3_text(footer,AUX_M3_TEXT_LABEL,"");
 	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_flex_grow(ui->status,1);
@@ -325,13 +434,22 @@ void mount_manager_ui_build(lv_obj_t*screen,void*opaque){
 	mount_manager_reload(ui);
 	if(ui->ramdisk_prefill)mount_manager_ramdisk_dialog(ui);
 	else if(ui->mount_prefill)mount_manager_mount_dialog(ui,ui->initial_source);
+	else if(locked)ce_dialog(ui);
+}
+
+bool mount_manager_ui_back(mount_manager_ui*ui){
+	if(!ui||!ui->dialog)return false;
+	mount_manager_dialog_close(ui);
+	return true;
 }
 
 int mount_manager_ui_event(const struct window_event*event,void*opaque){
 	mount_manager_ui*ui=opaque;
+	if(ui&&ui->pin&&event&&event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)
+		mount_manager_dialog_close(ui);
 	if(event&&event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
 	   event->input.input_code==KEY_ESC&&event->input.input_value==1){
-		if(ui&&ui->dialog){mount_manager_dialog_close(ui);return AUX_LV_APP_EVENT_NONE;}
+		if(mount_manager_ui_back(ui))return AUX_LV_APP_EVENT_NONE;
 		return AUX_LV_APP_EVENT_QUIT;
 	}
 	return AUX_LV_APP_EVENT_NONE;
