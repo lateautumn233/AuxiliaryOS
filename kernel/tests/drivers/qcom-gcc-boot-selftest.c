@@ -363,6 +363,25 @@ static int gcc_boot_selftest(void){
 	check(gdsc.domain.powered&&!gdsc.configured,"record the live domain without taking its hardware control");
 	check(!gdsc.domain.ops->power_on(&gdsc.domain)&&!gdsc.configured&&regs[0x200/4]==before[0x200/4],"adopt a live GDSC without changing firmware hardware control");
 	check((regs[0x204/4]&BIT(7))&&!(regs[0x204/4]&BIT(3)),"acquire the domain vote without changing unrelated bits");
+	{
+		qcom_gcc_gdsc_desc retained=domain;
+		retained.flags=QCOM_GDSC_CLEAR_BOOT_RETENTION;
+		gdsc.desc=&retained;
+		regs[0x200/4]|=QCOM_GDSC_RETAIN_FF_ENABLE;
+		uint32_t live=regs[0x200/4];
+
+		check(!gdsc.domain.ops->power_on(&gdsc.domain)&&regs[0x200/4]==live,
+			"adopting a retained display domain leaves live scanout intact");
+		/* Keep POWER_ON high to simulate a stuck collapse request. */
+		check(gdsc.domain.ops->power_off(&gdsc.domain)==ETIMEDOUT&&
+			regs[0x200/4]==live&&regs[0x204/4]==BIT(7),
+			"restore the firmware control bits and vote on collapse timeout");
+		regs[0x200/4]&=~QCOM_GDSC_POWER_ON;
+		check(!gdsc.domain.ops->power_off(&gdsc.domain)&&regs[0x200/4]==0x123000&&
+			regs[0x204/4]==(BIT(3)|BIT(7)),
+			"release inherited retention and hardware control on owned collapse");
+		gdsc.desc=&domain;
+	}
 	regs[0x200/4]=QCOM_GDSC_SW_COLLAPSE;
 	gdsc.configured=false;
 	memcpy(before,regs,4096);
