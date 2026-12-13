@@ -77,7 +77,13 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
 		if(!proposed.virtual_start.uintn||!range_valid(&proposed))return EFI_INVALID_PARAMETER;
 		size_t i;
 		for(i=0;i<state->memory_count;i++)if(state->memory[i].physical_start.uintn==proposed.physical_start.uintn)break;
-		if(i==state->memory_count)return EFI_NOT_FOUND;
+		if(i==state->memory_count){
+			/* Device windows the OS maps for itself (the console a loader drives,
+			 * the interrupt controller) carry RUNTIME so the OS keeps them, but
+			 * the retained firmware owns none of them and has nothing to move. */
+			if(proposed.type==efi_mmio||proposed.type==efi_mmio_port_space)continue;
+			return EFI_NOT_FOUND;
+		}
 		const efi_memory_descriptor*old=state->memory+i;
 		/* SetVirtualAddressMap supplies addresses, not new firmware access
 		 * permissions. Windows omits protection reporting bits; UEFI2.11

@@ -160,7 +160,13 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			efi_memory_descriptor descriptor={0};
 			descriptor.physical_start.uintn=address;
 			descriptor.type=range->type==MEM_MMIO?efi_mmio:efi_reserved_memory_type;
-			descriptor.attribute=range->type==MEM_MMIO?EFI_MEMORY_UC|EFI_MEMORY_XP:EFI_RAM_CACHE_CAPABILITIES;
+			/* An OS only maps MMIO it was told the firmware still needs:
+			 * without EFI_MEMORY_RUNTIME the console and the interrupt
+			 * controller are gone the moment the loader switches to its
+			 * own page tables. */
+			descriptor.attribute=range->type==MEM_MMIO
+				?EFI_MEMORY_UC|EFI_MEMORY_XP|EFI_MEMORY_RUNTIME
+				:EFI_RAM_CACHE_CAPABILITIES;
 			uint64_t next=end;
 			if(range->type==MEM_FIRMWARE)next=firmware_description(address,end,&descriptor);
 			if(next<=address||next%PAGE_SIZE){
