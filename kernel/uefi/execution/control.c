@@ -132,8 +132,8 @@ static int create_runtime(ipcbus_kcall*call,void*priv){
 	ipcbus_view media=ipcbus_view_get(request,"boot_disk");
 	const char*boot_disk=ipcbus_view_string(media,&boot_disk_length);
 	if(media.at&&(!boot_disk||!boot_disk_length||boot_disk_length>=FILE_NAME_MAX||
-		strlen(boot_disk)!=boot_disk_length||handoff!=EFI_HANDOFF_VM))return -EINVAL;
-	efi_domain*domain=boot_disk?efi_domain_create_vm((unsigned)order,(efi_execution_level)level,timeout,boot_disk):
+		strlen(boot_disk)!=boot_disk_length))return -EINVAL;
+	efi_domain*domain=boot_disk?efi_domain_create_media((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout,boot_disk):
 		efi_domain_create_handoff((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout);
 	if(!domain)return -(errno?:ENOMEM);
 	ipcbus_writer w;

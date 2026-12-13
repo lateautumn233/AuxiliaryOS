@@ -72,7 +72,7 @@ extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level e
 extern efi_domain*efi_domain_create_handoff(
 	unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms
 );
-extern efi_domain*efi_domain_create_vm(unsigned reserve_order,efi_execution_level execution,uint64_t timeout_ms,const char*boot_disk);
+extern efi_domain*efi_domain_create_media(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms,const char*boot_disk);
 extern efi_domain*efi_domain_default_get(void);
 extern efi_domain*efi_domain_find_get(uint64_t id);
 extern efi_domain*efi_domain_ref(efi_domain*domain);

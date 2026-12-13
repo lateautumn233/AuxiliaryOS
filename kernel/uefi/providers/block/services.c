@@ -78,7 +78,7 @@ efi_status efi_block_invoke(efi_domain*domain,void*data,unsigned number,const ui
 	}
 	efi_block_action action=method_action(method);
 	bool transfer=action==EFI_MEDIA_READ||action==EFI_MEDIA_WRITE;
-	if(domain->handoff==EFI_HANDOFF_VM&&action!=EFI_MEDIA_READ){
+	if((domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM)&&action!=EFI_MEDIA_READ){
 		status=action==EFI_MEDIA_RESET?EFI_UNSUPPORTED:EFI_WRITE_PROTECTED;
 		goto done;
 	}

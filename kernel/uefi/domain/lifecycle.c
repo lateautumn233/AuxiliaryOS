@@ -136,18 +136,20 @@ efi_domain*efi_domain_create_handoff(
 	return create_domain(reserve_order,execution,handoff,false,timeout_ms,NULL);
 }
 
-efi_domain*efi_domain_create_vm(unsigned reserve_order,efi_execution_level execution,uint64_t timeout_ms,const char*boot_disk){
+efi_domain*efi_domain_create_media(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms,const char*boot_disk){
+	if(handoff!=EFI_HANDOFF_VM&&(handoff!=EFI_HANDOFF_KEXEC||timeout_ms))EPRET(EINVAL);
 	if(!boot_disk||!boot_disk[0]||strchr(boot_disk,'/')||timeout_ms>3600000)EPRET(EINVAL);
 	gendisk*disk=blk_disk_get_by_name(boot_disk);
 	if(!disk)EPRET(ENODEV);
 	blk_disk_record record;
 	int error=blk_disk_record_get(disk,&record);
+	if(!error&&handoff==EFI_HANDOFF_KEXEC&&!blk_readonly_ram_loop(disk))error=EPERM;
 	blk_disk_put(disk);
 	if(error)EPRET(error);
 	if(record.parent_id)EPRET(EINVAL);
 	if(!record.media_present)EPRET(ENOMEDIUM);
 	if(!record.read_only)EPRET(EROFS);
-	return create_domain(reserve_order,execution,EFI_HANDOFF_VM,false,timeout_ms,&record);
+	return create_domain(reserve_order,execution,handoff,false,timeout_ms,&record);
 }
 
 efi_domain*efi_domain_find_get(uint64_t id){

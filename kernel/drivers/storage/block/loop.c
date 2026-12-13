@@ -15,6 +15,7 @@
 #include<linux/aux-loop.h>
 #include<stdio.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include"loop-private.h"
 
 /* ISO images use CD sectors so El Torito and UDF see their geometry. */
@@ -92,6 +93,26 @@ static bool iso_name(const char*path){
 static bool loop_block_valid(unsigned block){
 	return block>=LOOP_MIN_BLOCK&&block<=LOOP_MAX_BLOCK&&
 		!(block&(block-1));
+}
+
+/* Require a real read-only loop backed by a regular tmpfs file. */
+bool blk_readonly_ram_loop(gendisk*disk){
+	file*backing=NULL;
+	struct statfs stats={0};
+	mutex_lock_uninterruptible(&loop_lock);
+	for(unsigned i=0;i<LOOP_LIMIT;i++){
+		loop_device*loop=&loops[i];
+		if(loop->used && &loop->disk==disk&&loop->disk.read_only&&
+		   loop->backing&&loop->backing->type==FILE_NORMAL){
+			backing=file_ref(loop->backing);
+			break;
+		}
+	}
+	mutex_unlock(&loop_lock);
+	if(!backing)return false;
+	bool ok=!file_statfs(backing,&stats)&&stats.f_type==0x01021994;
+	file_unref(backing);
+	return ok;
 }
 
 static int loop_geometry(file*backing,const struct loop_config*config,

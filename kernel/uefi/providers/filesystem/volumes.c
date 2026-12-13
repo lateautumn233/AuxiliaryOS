@@ -52,7 +52,7 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
 			*root=file_ref(volume->active_root);
 			return 0;
 		}
-		return efi_file_open_block(volume->driver,volume->disk_id,domain->handoff==EFI_HANDOFF_VM,root);
+		return efi_file_open_block(volume->driver,volume->disk_id,domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM,root);
 	}
 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
 	if(r)return r;
@@ -131,11 +131,16 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 	gendisk*disk=blk_disk_get_by_dev(mount->dev);
 	if(disk){
 		blk_disk_record record;
-		if(!blk_disk_record_get(disk,&record)){
+		if(!blk_disk_record_get(disk,&record)&&efi_vm_media_current(domain,disk,&record)){
 			volume->disk_id=record.id;
 			volume->media_generation=record.generation;
 		}
 		blk_disk_put(disk);
+	}
+	/* Publish only the selected loop's mount, never the host root or userdata. */
+	if(domain->vm_boot_disk&&!volume->disk_id){
+		free(volume);
+		return 0;
 	}
 	for(list*l=list_first(state->volumes);l;l=list_next(l)){
 		container_val(previous,l,efi_file_volume,node);

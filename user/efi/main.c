@@ -24,7 +24,7 @@ static void help(void){
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
 	puts("  -H, --handoff MODE   kexec (default) or vm; VM requires owned EL2");
-	puts("      --boot-disk NAME  VM-only read-only boot disk (kernel device name)");
+	puts("      --boot-disk NAME  read-only boot disk (kexec requires a tmpfs loop)");
 	puts("  -t, --timeout MS     maximum VM lifetime after EBS (default 300000)");
 	puts("                         native runs trusted firmware at EL1 on CPU0");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
