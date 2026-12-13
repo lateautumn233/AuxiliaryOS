@@ -242,7 +242,12 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		if(r){user_task_discard(child);goto done;}
 	}
 	/* A boot debugger in the image takes the USB debug port itself: let go of it first. */
-	if(debug_yield)yielded=device_debug_yield_begin()>0;
+	if(debug_yield){
+		yielded=device_debug_yield_begin()>0;
+		if(!yielded){user_task_discard(child);r=ENODEV;goto done;}
+		if(domain->vm_boot_disk&&domain->handoff==EFI_HANDOFF_KEXEC)
+			domain->warsaw_debug_yield=true;
+	}
 	pin=task_get(child);
 	if((r=task_start(child))){user_task_discard(child);goto done;}
 	notify_change("Running",domain);
@@ -285,7 +290,14 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	r=reply_writer(call,&w);
 	ipcbus_writer_fini(&w);
 done:
-	if(yielded)device_debug_yield_end();
+	if(yielded){
+		if(domain->warsaw_debug_yield){
+			domain->warsaw_debug_yield=false;
+			(void)efi_domain_unmap_device(domain,0xa600000,0xe000);
+			(void)efi_domain_unmap_device(domain,0xa6f8000,0x1000);
+		}
+		device_debug_yield_end();
+	}
 	if(r)log_warn("efi run %s: %s",path,strerror(r));
 	if(pin)task_put(pin);
 	notify_change("Run",domain);

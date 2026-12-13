@@ -130,6 +130,17 @@ static efi_native_domain*find(efi_domain*domain){
 int efi_native_prepare(efi_domain*domain){
 	int error=0;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	/* DWC3 core and QSCRATCH on Warsaw. Require the published DBG2
+	 * aperture and normal MMIO validation for both page ranges. */
+	if(domain->warsaw_debug_yield){
+		error=efi_configuration_debug_port(domain,0xa600000,0x100000);
+		if(!error)error=efi_arm64_cpu_map_device_locked(domain,0xa600000,0xe000);
+		if(!error)error=efi_arm64_cpu_map_device_locked(domain,0xa6f8000,0x1000);
+		if(error){
+			log_error("KDNET DWC3 map failed: %d",error);
+			goto done;
+		}
+	}
 	if(find(domain))goto done;
 	efi_native_domain*native=zalloc(sizeof(*native));
 	if(!native){

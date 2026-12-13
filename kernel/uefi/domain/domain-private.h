@@ -147,6 +147,7 @@ struct efi_domain{
 	efi_domain_state state;
 	efi_execution_level execution;
 	efi_handoff_mode handoff;
+	bool warsaw_debug_yield;
 	uint64_t vm_boot_disk;
 	uint64_t vm_boot_generation;
 	uint64_t vm_timeout_ms;
