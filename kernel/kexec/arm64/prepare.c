@@ -132,6 +132,9 @@ int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
 		handoff->el2=next;
 	}
 	handoff->mmu=*mmu;
+	/* The firmware's vectors do not survive the handoff: a loader that kept
+	 * them (VBAR still zero) would spin on the first exception. */
+	if(!handoff->mmu.vbar)handoff->mmu.vbar=mm_pinned_phys(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
 	return 0;
 }
 
