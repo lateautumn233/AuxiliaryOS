@@ -24,6 +24,8 @@ extern int dwc3_gadget_destroy(dwc3_gadget*gadget);
 extern device*dwc3_gadget_dma_device(const dwc3_gadget*gadget);
 /* Marks a deactivated controller as taken over by a boot debugger, which the machine handoff then leaves alone. */
 extern void dwc3_gadget_set_yielded(dwc3_gadget*gadget,bool yielded);
+/* Restores a valid TX FIFO allocation for EP1 IN before yielding DWC3 to a boot debugger. */
+extern void dwc3_gadget_prepare_debug_fifos(dwc3_gadget*gadget);
 /* Halts DWC3 DMA in its current port role; MMIO only, safe with tasks frozen. */
 extern int dwc3_handoff_halt(void*base,size_t length);
 

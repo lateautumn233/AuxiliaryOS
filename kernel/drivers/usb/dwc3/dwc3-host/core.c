@@ -721,6 +721,7 @@ static int dwc3_host_debug_yield(device_debug_yield*hook){
 			}
 		}else{
 			host->yielded_role=host->current_role;
+			dwc3_gadget_prepare_debug_fifos(host->gadget);
 			dwc3_gadget_set_yielded(host->gadget,true);
 			host->yielded=true;
 			host->role_dirty=true;

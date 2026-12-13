@@ -488,15 +488,42 @@ static unsigned dwc3_fifo_depth(const dwc3_gadget*g,uint32_t value){
 		(value&0x7fffU);
 }
 
+static void dwc3_clear_tx_fifo_range_locked(dwc3_gadget*g,unsigned start_physical){
+	for(unsigned physical=start_physical;physical<g->num_eps;physical+=2U){
+		uint32_t off=DWC3_GTXFIFOSIZ(physical>>1);
+		if(!dwc3_offset_valid(g,off))continue;
+		/* DWC_usb31+ keeps TXFRAMNUM in bit 15; only clear depth and start address. */
+		uint32_t cleared=dwc3_classic(g)?0U:(dwc3_readl(g,off)&(uint32_t)BIT(15));
+		dwc3_writel(g,off,cleared);
+		g->eps[physical].fifo_resized=false;
+	}
+}
+
 void dwc3_clear_tx_fifos_locked(dwc3_gadget*g){
 	if(!g->tx_fifo_resize)return;
 	g->last_fifo_depth=dwc3_fifo_depth(g,dwc3_readl(g,DWC3_GTXFIFOSIZ(0)));
 	g->fifo_resized=0;
-	for(unsigned physical=3;physical<g->num_eps;physical+=2){
-		if(!dwc3_offset_valid(g,DWC3_GTXFIFOSIZ(physical>>1)))continue;
-		dwc3_writel(g,DWC3_GTXFIFOSIZ(physical>>1),0);
-		g->eps[physical].fifo_resized=false;
+	dwc3_clear_tx_fifo_range_locked(g,3U);
+}
+
+static bool dwc3_tx_fifo_geometry(const dwc3_gadget*g,unsigned*mdwidth_out,unsigned*start_out,unsigned*ram_depth_out){
+	unsigned mdwidth=DWC3_GHWPARAMS0_MDWIDTH(g->hwparams0);
+	if(((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U)
+		mdwidth+=DWC3_GHWPARAMS6_MDWIDTH(g->hwparams6);
+	mdwidth>>=3;
+	if(!mdwidth)return false;
+	unsigned ram_depth=DWC3_GHWPARAMS1_SPRAM(g->hwparams1)?
+		DWC3_GHWPARAMS6_RAM0_DEPTH(g->hwparams6):
+		DWC3_GHWPARAMS7_RAM1_DEPTH(g->hwparams7);
+	unsigned start=DWC3_GTXFIFOSIZ_TXFSTADDR(dwc3_readl(g,DWC3_GTXFIFOSIZ(0)));
+	if(DWC3_GHWPARAMS1_SPRAM(g->hwparams1)){
+		unsigned start_words=start>>16;
+		ram_depth=ram_depth>start_words?ram_depth-start_words:0U;
 	}
+	*mdwidth_out=mdwidth;
+	*start_out=start;
+	*ram_depth_out=ram_depth;
+	return true;
 }
 
 static unsigned dwc3_tx_fifo_size(const dwc3_gadget*g,unsigned mdwidth,unsigned mult){
@@ -512,16 +539,7 @@ int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc){
 	if(!g->tx_fifo_resize||!ep->direction_in||ep->physical<=1U||ep->fifo_resized)return 0;
 	type=desc->bmAttributes&USB_ENDPOINT_XFERTYPE_MASK;
 	if(type!=USB_ENDPOINT_XFER_BULK&&type!=USB_ENDPOINT_XFER_ISOC)return 0;
-	mdwidth=DWC3_GHWPARAMS0_MDWIDTH(g->hwparams0);
-	if(((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U)
-		mdwidth+=DWC3_GHWPARAMS6_MDWIDTH(g->hwparams6);
-	mdwidth>>=3;
-	if(!mdwidth)return 0;
-	ram_depth=DWC3_GHWPARAMS1_SPRAM(g->hwparams1)?
-		DWC3_GHWPARAMS6_RAM0_DEPTH(g->hwparams6):
-		DWC3_GHWPARAMS7_RAM1_DEPTH(g->hwparams7);
-	start=DWC3_GTXFIFOSIZ_TXFSTADDR(dwc3_readl(g,DWC3_GTXFIFOSIZ(0)));
-	if(DWC3_GHWPARAMS1_SPRAM(g->hwparams1))ram_depth-=start>>16;
+	if(!dwc3_tx_fifo_geometry(g,&mdwidth,&start,&ram_depth))return 0;
 	if(g->gadget.speed>=USB_SPEED_SUPER&&(type==USB_ENDPOINT_XFER_BULK||type==USB_ENDPOINT_XFER_ISOC))
 		num_fifos=MIN((unsigned)ep->desired_burst,6U);
 	else if(g->gadget.speed>=USB_SPEED_HIGH&&type==USB_ENDPOINT_XFER_ISOC)
@@ -544,6 +562,43 @@ int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc){
 	g->fifo_resized++;
 	ep->fifo_resized=true;
 	return 0;
+}
+
+void dwc3_gadget_prepare_debug_fifos(dwc3_gadget*g){
+	if(!g||!g->base)return;
+	uintn_t flags=spinlock_lock_irqsave(&g->lock);
+	if(!g->tx_fifo_resize){
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		return;
+	}
+	if(g->num_eps<=3U||!dwc3_offset_valid(g,DWC3_GTXFIFOSIZ(1))){
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		return;
+	}
+	uint32_t gtx0=dwc3_readl(g,DWC3_GTXFIFOSIZ(0));
+	unsigned depth0=dwc3_fifo_depth(g,gtx0);
+	unsigned mdwidth=0,start0=0,ram_depth=0;
+	bool geom_ok=dwc3_tx_fifo_geometry(g,&mdwidth,&start0,&ram_depth);
+	if(!geom_ok||!depth0||ram_depth<=depth0+1U){
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		log_warn("KDNET DWC3 TX FIFOs skipped: ram=%u mdw=%u gtx0=%#x",ram_depth,mdwidth,gtx0);
+		return;
+	}
+	/* KDNET ResetController only sets DCTL.CSFTRST and leaves GTXFIFOSIZ untouched, while
+	 * ConfigureEndpoint maps EP1 IN (0x81, physical EP 3) to TX FIFO 1. Clear higher TX FIFOs
+	 * so nothing overlaps and program a valid GTXFIFOSIZ(1) right after TX FIFO 0. */
+	dwc3_clear_tx_fifo_range_locked(g,5U);
+	unsigned max_depth=dwc3_classic(g)?0xffffU:0x7fffU;
+	unsigned avail=MIN(ram_depth-depth0-1U,max_depth);
+	unsigned want=dwc3_tx_fifo_size(g,mdwidth,2U);
+	unsigned depth1=MIN(want,avail);
+	uint32_t keep=dwc3_classic(g)?0U:(dwc3_readl(g,DWC3_GTXFIFOSIZ(1))&(uint32_t)BIT(15));
+	uint32_t val1=(depth1&max_depth)|keep|(start0+(depth0<<16));
+	dwc3_writel(g,DWC3_GTXFIFOSIZ(1),val1);
+	g->last_fifo_depth=depth0+depth1;
+	g->fifo_resized=0;
+	g->eps[3].fifo_resized=false;
+	spinlock_unlock_irqrestore(&g->lock,flags);
 }
 
 
