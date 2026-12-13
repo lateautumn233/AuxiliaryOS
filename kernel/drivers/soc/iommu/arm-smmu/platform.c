@@ -879,6 +879,13 @@ static void smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 		 * The next OS may reuse the AuxOS translation tables. Switch only
 		 * the dedicated non-secure display bank at final handoff. */
 		fdt tree = of_node_get_fdt(&attachment->consumer->of);
+		if (warsaw_kdnet && stopped && attachment->domain && attachment->domain->private &&
+		    tree && !fdt_node_check_compatible(tree, 0, "qcom,sun") &&
+		    !strcmp(attachment->consumer->id, "ufshc@1d84000")) {
+			int error = warsaw_handoff_direct(attachment->domain->private, attachment, 0x60, 0);
+			if (error)
+				dev_warn(hw->dev, "UFS DMA context unavailable: %d", error);
+		}
 		if (retained && attachment->domain && attachment->domain->private && tree &&
 		    !fdt_node_check_compatible(tree, 0, "qcom,sun") &&
 		    of_is_compatible(&attachment->consumer->of, "qcom,smmu_sde_unsec")) {
