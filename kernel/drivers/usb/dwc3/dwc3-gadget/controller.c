@@ -126,7 +126,10 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 	dwc3_writel(g,DWC3_DEVTEN,0);
 	/* Always verify DSTS: activation may fail before g->running becomes true. */
-	if((r=dwc3_run_stop_locked(g,false))!=0){
+	/* Live ADB requests can prevent DEVCTRLHLT. End transfers and
+	 * drain the masked event ring as on gadget pull-up removal. */
+	r=g->running?dwc3_quiesce_locked(g,&flags):dwc3_run_stop_locked(g,false);
+	if(r){
 		dwc3_writel(g,DWC3_DEVTEN,dwc3_event_enable_mask(g));
 		dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 		g->stopping=false;

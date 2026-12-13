@@ -45,7 +45,7 @@ int dwc3_run_stop_locked(dwc3_gadget*g,bool run){
 	return r;
 }
 
-static int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags){
+int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags){
 	int r;
 	g->stopping=true;
 	for(unsigned i=2;i<g->num_eps;i++)if((r=dwc3_end_transfer_locked(&g->eps[i],true))){

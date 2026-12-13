@@ -556,6 +556,7 @@ extern void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info);
 extern bool dwc3_irq_handler(unsigned irq,void*arg);
 extern int dwc3_start_event_worker(dwc3_gadget*g);
 extern int dwc3_stop_event_worker(dwc3_gadget*g);
+extern int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags);
 extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
 extern int dwc3_sync_speed_locked(dwc3_gadget*g,usb_speed speed);
 extern int dwc3_rearm_superspeed_locked(dwc3_gadget*g);
