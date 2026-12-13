@@ -141,16 +141,16 @@ fail:
 	return r;
 }
 
-/* Warsaw KDNET uses physical buffer addresses. A reused Android
- * stream still targets the very same translated context after restoring
- * S2CR. Lend only the idle primary DWC3 bank; never change other streams. */
+/* Warsaw KDNET uses physical buffer addresses. */
 static bool warsaw_kdnet;
 REGISTER_CMDLINE(warsaw_kdnet){
 	.key="warsaw_kdnet=",.type=cmd_cb_bool,
 	.target.boolean=&warsaw_kdnet,.val_len=sizeof(warsaw_kdnet),
 };
 
-static int warsaw_usb_direct(arm_smmu_domain*d,arm_smmu_attachment*a){
+/* Restoring S2CR alone leaves the firmware bank walking AuxOS tables.
+ * Only change a bank dedicated to the expected physical-address stream. */
+static int warsaw_handoff_direct(arm_smmu_domain*d,arm_smmu_attachment*a,uint16_t sid,uint16_t mask){
 	arm_smmu_hw*hw=d->hw;
 	unsigned bank=d->context_bank;
 	if(!d->handoff_context||d->core.dma_direct)return 0;
@@ -158,7 +158,7 @@ static int warsaw_usb_direct(arm_smmu_domain*d,arm_smmu_attachment*a){
 	unsigned slot=a->slots[0];
 	if(slot>=hw->num_mapping_groups)return EINVAL;
 	arm_smmu_stream*s=&hw->streams[slot];
-	if(!s->valid||!s->firmware||s->refs!=1||s->id!=0x40||s->mask||
+	if(!s->valid||!s->firmware||s->refs!=1||s->id!=sid||s->mask!=mask||
 	   (s->saved_s2cr&(SMMU_S2CR_TYPE_MASK|SMMU_S2CR_CBNDX_MASK))!=bank)return EINVAL;
 	for(unsigned i=0;i<hw->num_mapping_groups;i++){
 		if(i==slot||!hw->streams[i].valid)continue;
@@ -170,8 +170,7 @@ static int warsaw_usb_direct(arm_smmu_domain*d,arm_smmu_attachment*a){
 	/* ExitBootServices repeats the release after the boot debugger. */
 	if(a->debug_direct)return saved&SMMU_SCTLR_M?EIO:0;
 	if(!(saved&SMMU_SCTLR_M))return EIO;
-	/* Match smmu_firmware_stream() cacheability on a coherent master.
-	 * Otherwise USB sees stale descriptors in cached KDNET buffers. */
+	/* Match smmu_firmware_stream() cacheability on a coherent master. */
 	uint32_t direct=saved&~SMMU_SCTLR_M;
 	if(dma_is_coherent(a->consumer)){
 		direct&=~(SMMU_SCTLR_SHCFG_NSH|(3U<<24)|(3U<<26));
@@ -203,7 +202,7 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 		return ENOENT;
 	}
 	if(warsaw_kdnet&&!strcmp(consumer->id,"dwc3@a600000")){
-		r=warsaw_usb_direct(domain,attachment);
+		r=warsaw_handoff_direct(domain,attachment,0x40,0);
 		if(r){
 			dev_warn(hw->dev,"KDNET DWC3 context %u unavailable: %d",domain->context_bank,r);
 			mutex_unlock(&hw->lock);
@@ -875,6 +874,18 @@ static void smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 		bool coherent = dma_is_coherent(attachment->consumer);
 		bool retained = __atomic_load_n(&attachment->consumer->dma_handoff_retained, __ATOMIC_ACQUIRE);
 		bool stopped = __atomic_load_n(&attachment->consumer->dma_stopped, __ATOMIC_ACQUIRE);
+
+		/* Retained scanout already uses the physical framebuffer address.
+		 * The next OS may reuse the AuxOS translation tables. Switch only
+		 * the dedicated non-secure display bank at final handoff. */
+		fdt tree = of_node_get_fdt(&attachment->consumer->of);
+		if (retained && attachment->domain && attachment->domain->private && tree &&
+		    !fdt_node_check_compatible(tree, 0, "qcom,sun") &&
+		    of_is_compatible(&attachment->consumer->of, "qcom,smmu_sde_unsec")) {
+			int error = warsaw_handoff_direct(attachment->domain->private, attachment, 0x800, 2);
+			if (error)
+				dev_warn(hw->dev, "display DMA context unavailable: %d", error);
+		}
 
 		for (unsigned int index = 0; index < attachment->count; index++) {
 			unsigned int slot = attachment->slots[index];
