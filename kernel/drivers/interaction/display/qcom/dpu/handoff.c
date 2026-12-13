@@ -3,6 +3,8 @@
 
 #define TAG "qcom-dpu"
 #include "internal.h"
+#include <platform.h>
+#include "catalog/catalog.h"
 #include <stdlib.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/interaction/display/display-handoff.h>
@@ -16,11 +18,25 @@ typedef struct dpu_handoff {
 	bool mapped;
 } dpu_handoff;
 
+bool dpu_handoff_can_refresh(const qcom_dpu_pipe *pipe)
+{
+	const qcom_dpu_variant *v = pipe->dpu->variant;
+
+	if (pipe->video_mode)
+		return true;
+	/* SM8750 supports autonomous command transfers from the master INTF.
+	 * Independent interfaces would need synchronized triggers. */
+	return v == &dpu_v12_0_sm8750 && !pipe->split_owner &&
+	       (!pipe->split_peer || pipe->single_intf_split) &&
+	       pipe->intf_id < v->intf_count && v->intf[pipe->intf_id] &&
+	       (dpu_read(pipe->dpu, v->intf[pipe->intf_id] + INTF_TE_ENABLE) & 1);
+}
+
 static bool dpu_handoff_supported(display_crtc *crtc, const display_timing *timing)
 {
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 
-	return pipe && timing && pipe->bound && pipe->mode_on && pipe->video_mode &&
+	return pipe && timing && pipe->bound && pipe->mode_on && dpu_handoff_can_refresh(pipe) &&
 	       !pipe->handoff_bound && pipe->timing.hdisplay == timing->hdisplay &&
 	       pipe->timing.vdisplay == timing->vdisplay;
 }
@@ -122,6 +138,16 @@ static int dpu_handoff_commit(display_crtc *crtc, void *prepared)
 	(void)crtc;
 	if (!handoff || !handoff->pipe->handoff_bound)
 		return EINVAL;
+	/* Drain already completed a normal transfer of the retained frame.
+	 * Only arm periodic refresh at irreversible commit, so rollback never
+	 * competes with automatic DMA. No CTL_START is needed in this mode. */
+	if (!handoff->pipe->video_mode) {
+		qcom_dpu *dpu = handoff->pipe->dpu;
+		uint32_t base = dpu->variant->intf[handoff->pipe->intf_id];
+
+		dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, BIT(31) | 1U);
+		mem_barrier();
+	}
 	dma_dev = dpu_dma_device(handoff->pipe->dpu);
 	if (dma_dev)
 		__atomic_store_n(&dma_dev->dma_handoff_retained, true, __ATOMIC_RELEASE);

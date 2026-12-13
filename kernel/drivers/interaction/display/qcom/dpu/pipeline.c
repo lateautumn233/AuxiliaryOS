@@ -1681,7 +1681,7 @@ int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 	uint32_t tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
 	int r;
 
-	if (!pipe->mode_on || !pipe->video_mode)
+	if (!pipe->mode_on || !dpu_handoff_can_refresh(pipe))
 		return ENOTSUP;
 	r = dpu_wait_for_frame(pipe);
 	if (r)
