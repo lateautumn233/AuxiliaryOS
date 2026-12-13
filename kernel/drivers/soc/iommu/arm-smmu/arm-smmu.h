@@ -218,6 +218,8 @@ typedef struct arm_smmu_stream{
 
 typedef struct arm_smmu_attachment arm_smmu_attachment;
 struct arm_smmu_attachment{
+	uint32_t debug_sctlr;
+	bool debug_direct;
 	device*consumer;
 	iommu_domain*domain;
 	unsigned*slots;

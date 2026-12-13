@@ -141,6 +141,53 @@ fail:
 	return r;
 }
 
+/* Warsaw KDNET uses physical buffer addresses. A reused Android
+ * stream still targets the very same translated context after restoring
+ * S2CR. Lend only the idle primary DWC3 bank; never change other streams. */
+static bool warsaw_kdnet;
+REGISTER_CMDLINE(warsaw_kdnet){
+	.key="warsaw_kdnet=",.type=cmd_cb_bool,
+	.target.boolean=&warsaw_kdnet,.val_len=sizeof(warsaw_kdnet),
+};
+
+static int warsaw_usb_direct(arm_smmu_domain*d,arm_smmu_attachment*a){
+	arm_smmu_hw*hw=d->hw;
+	unsigned bank=d->context_bank;
+	if(!d->handoff_context||d->core.dma_direct)return 0;
+	if(a->count!=1||d->attach_refs!=1||bank>=hw->num_context_banks)return EBUSY;
+	unsigned slot=a->slots[0];
+	if(slot>=hw->num_mapping_groups)return EINVAL;
+	arm_smmu_stream*s=&hw->streams[slot];
+	if(!s->valid||!s->firmware||s->refs!=1||s->id!=0x40||s->mask||
+	   (s->saved_s2cr&(SMMU_S2CR_TYPE_MASK|SMMU_S2CR_CBNDX_MASK))!=bank)return EINVAL;
+	for(unsigned i=0;i<hw->num_mapping_groups;i++){
+		if(i==slot||!hw->streams[i].valid)continue;
+		uint32_t other=smmu_read(hw,SMMU_GR0_S2CR(i));
+		if((other&(SMMU_S2CR_TYPE_MASK|SMMU_S2CR_CBNDX_MASK))==bank)return EBUSY;
+	}
+	uint32_t reg=smmu_context_base(hw,bank)+SMMU_CB_SCTLR;
+	uint32_t saved=smmu_read(hw,reg);
+	/* ExitBootServices repeats the release after the boot debugger. */
+	if(a->debug_direct)return saved&SMMU_SCTLR_M?EIO:0;
+	if(!(saved&SMMU_SCTLR_M))return EIO;
+	/* Match smmu_firmware_stream() cacheability on a coherent master.
+	 * Otherwise USB sees stale descriptors in cached KDNET buffers. */
+	uint32_t direct=saved&~SMMU_SCTLR_M;
+	if(dma_is_coherent(a->consumer)){
+		direct&=~(SMMU_SCTLR_SHCFG_NSH|(3U<<24)|(3U<<26));
+		direct|=SMMU_SCTLR_WACFG_WA|SMMU_SCTLR_RACFG_RA|SMMU_SCTLR_SHCFG_ISH|
+			SMMU_SCTLR_MTCFG|SMMU_SCTLR_MEMATTR_WB;
+	}
+	smmu_write(hw,reg,direct);
+	if(smmu_read(hw,reg)&SMMU_SCTLR_M){
+		smmu_write(hw,reg,saved);
+		return EIO;
+	}
+	a->debug_sctlr=saved;
+	a->debug_direct=true;
+	return 0;
+}
+
 static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	arm_smmu_domain*domain=core?core->private:NULL;
 	arm_smmu_attachment*attachment;
@@ -154,6 +201,14 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	if(!attachment){
 		mutex_unlock(&hw->lock);
 		return ENOENT;
+	}
+	if(warsaw_kdnet&&!strcmp(consumer->id,"dwc3@a600000")){
+		r=warsaw_usb_direct(domain,attachment);
+		if(r){
+			dev_warn(hw->dev,"KDNET DWC3 context %u unavailable: %d",domain->context_bank,r);
+			mutex_unlock(&hw->lock);
+			return r;
+		}
 	}
 	bool coherent=dma_is_coherent(consumer);
 	for(unsigned index=0;index<attachment->count;index++){
@@ -176,6 +231,15 @@ static int smmu_handoff_restore(iommu_domain*core,device*consumer){
 	if(!attachment){
 		mutex_unlock(&hw->lock);
 		return ENOENT;
+	}
+	if(attachment->debug_direct){
+		uint32_t reg=smmu_context_base(hw,domain->context_bank)+SMMU_CB_SCTLR;
+		smmu_write(hw,reg,attachment->debug_sctlr);
+		if(!(smmu_read(hw,reg)&SMMU_SCTLR_M)){
+			mutex_unlock(&hw->lock);
+			return EIO;
+		}
+		attachment->debug_direct=false;
 	}
 	for(unsigned index=0;index<attachment->count;index++){
 		unsigned slot=attachment->slots[index];
