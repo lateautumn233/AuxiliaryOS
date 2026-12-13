@@ -546,39 +546,6 @@ int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc){
 	return 0;
 }
 
-void dwc3_state_trace(dwc3_gadget*g,const char*why){
-	char line[288];
-	uint32_t dctl,dsts,phy,gtx0,gtx1;
-	unsigned e1,e2,cmd1,cmd2;
-	int length;
-	if(!g)return;
-	dctl=dwc3_readl(g,DWC3_DCTL);
-	dsts=dwc3_readl(g,DWC3_DSTS);
-	phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
-	gtx0=dwc3_readl(g,DWC3_GTXFIFOSIZ(0));
-	gtx1=dwc3_readl(g,DWC3_GTXFIFOSIZ(1));
-	cmd1=g->num_eps>2U?dwc3_readl(g,DWC3_DEPCMD(2)):0;
-	cmd2=g->num_eps>3U?dwc3_readl(g,DWC3_DEPCMD(3)):0;
-	e1=g->eps[2].configured?1U:0U;
-	e1=(e1<<1)|(g->eps[2].hw_enabled?1U:0U);
-	e1=(e1<<1)|(g->eps[2].transfer_started?1U:0U);
-	e2=g->eps[3].configured?1U:0U;
-	e2=(e2<<1)|(g->eps[3].hw_enabled?1U:0U);
-	e2=(e2<<1)|(g->eps[3].transfer_started?1U:0U);
-	length=snprintf(line,sizeof(line),
-		"usb-state %s run=%u conn=%u sus=%u spd=%u dctl=%08x dsts=%08x phy=%08x "
-		"e2=%u/r%u e3=%u/r%u d2=%08x d3=%08x gtx=%08x,%08x",
-		why,g->running?1U:0U,g->connected?1U:0U,g->suspended?1U:0U,
-		(unsigned)g->gadget.speed,dctl,dsts,phy,e1,
-		g->eps[2].resource_index,cmd1,e2,g->eps[3].resource_index,cmd2,gtx0,gtx1);
-	if(length<=0)return;
-	dev_debug(g->dev, "%s", line);
-	if(length<(int)sizeof(line)-1){
-		line[length++]='\n';
-		line[length]=0;
-	}
-	(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
-}
 
 int dwc3_configure_endpoints_locked(dwc3_gadget*g){
 	usb_endpoint_descriptor descriptor={

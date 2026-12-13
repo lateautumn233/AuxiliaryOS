@@ -494,7 +494,6 @@ extern bool dwc3_gadget_of_bool(device*dev,const char*name);
 extern bool dwc3_gadget_qcom_glue(device*dev);
 extern void dwc3_clear_tx_fifos_locked(dwc3_gadget*g);
 extern int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc);
-extern void dwc3_state_trace(dwc3_gadget*g,const char*why);
 extern bool dwc3_dma_fits(const dwc3_gadget*g,dma_addr_t dma,size_t size);
 extern uint32_t dwc3_dma_low(dma_addr_t dma);
 extern uint32_t dwc3_dma_high(dma_addr_t dma);
