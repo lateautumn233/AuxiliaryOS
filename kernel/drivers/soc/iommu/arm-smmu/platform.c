@@ -4,6 +4,7 @@
 #include<kernel/core/of.h>
 #else
 #include"arm-smmu.h"
+#include<kernel/core/cmdline.h>
 #include<kernel/mm/unusable.h>
 #include <kernel/core/boot-trace.h>
 #include"../qcom-tbu.h"
@@ -1055,6 +1056,26 @@ static int smmu_disable(arm_smmu_hw*hw){
 
 static int smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot);
 
+static bool warsaw_kdnet;
+REGISTER_CMDLINE(warsaw_kdnet){
+	.key="warsaw_kdnet=",.type=cmd_cb_bool,
+	.target.boolean=&warsaw_kdnet,.val_len=sizeof(warsaw_kdnet),
+};
+
+/*
+ * With warsaw_kdnet=1 Windows on Warsaw starts these masters with physical
+ * addresses although they are not the boot disk, for example when the EFI
+ * image came from a RAM loop.
+ */
+static bool smmu_warsaw_physical(device *consumer)
+{
+	fdt tree = of_node_get_fdt(&consumer->of);
+
+	if (!warsaw_kdnet || !tree || fdt_node_check_compatible(tree, 0, "qcom,sun"))
+		return false;
+	return !strcmp(consumer->id, "ufshc@1d84000");
+}
+
 static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 {
 	for (arm_smmu_attachment *attachment = hw->attachments; attachment; attachment = attachment->next) {
@@ -1065,7 +1086,8 @@ static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 		 * The next OS starts its boot disk with physical addresses. A cold boot
 		 * preserves that stream; one taken from a previous system needs the same.
 		 */
-		bool boot = hw->previous_system && stopped && device_dma_boot_kept(attachment->consumer);
+		bool boot = hw->previous_system && stopped &&
+			(device_dma_boot_kept(attachment->consumer) || smmu_warsaw_physical(attachment->consumer));
 
 		for (unsigned int index = 0; index < attachment->count; index++) {
 			unsigned int slot = attachment->slots[index];
