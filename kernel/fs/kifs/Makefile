@@ -4,7 +4,7 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 	terminal mount-manager settings confmgr bootmenu \
 	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
-	ldso scriptd confctl mediactl vmmgrd
+	ldso scriptd confctl mediactl vmmgrd vhdmap
 USERDATA_RESIZE ?=
 ifeq ($(USERDATA_RESIZE),1)
 kifs-programs += userdata-resize

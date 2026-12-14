@@ -106,11 +106,14 @@ static int dm_submit(gendisk*disk,bio*b){
 			if(b->vecs[vec].len%disk->logical_block_size)error=EINVAL;
 		break;
 	}
-	if(unlikely(disk->start_sector>b->sector)){
+	/* The core has added the start of the disk the bio was sent to, which is a partition of this device when
+	 * its table is partition-scanned (vhdmap): only the device's own start (a default-key mapping placed in
+	 * its backing disk) is taken off again. */
+	if(unlikely(dm->disk.start_sector>b->sector)){
 		bio_endio(b,EIO);
 		return 0;
 	}
-	sector=b->sector-disk->start_sector;
+	sector=b->sector-dm->disk.start_sector;
 	for(size_t index=0;!error&&index<b->vec_count;index++){
 		uint8_t*data=b->vecs[index].data;
 		size_t left=b->vecs[index].len;
@@ -253,7 +256,7 @@ static int dm_check_table(const dm_target*targets,size_t count,bool read_only,un
 	return 0;
 }
 
-int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out){
+int dm_create_flags(const char*label,dm_target*targets,size_t count,bool read_only,bool partitions,gendisk**out){
 	dm_device*dm=NULL;
 	unsigned index,block;
 	sector_t capacity,claim_start=0;
@@ -287,8 +290,8 @@ int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gen
 	dm->disk.logical_block_size=block;
 	dm->disk.physical_block_size=block;
 	dm->disk.read_only=read_only;
-	/* As Linux dm, a mapped device is not scanned for a partition table. */
-	dm->disk.no_partition_scan=true;
+	/* As Linux dm, a mapped device is not scanned for a partition table unless asked (a whole virtual disk). */
+	dm->disk.no_partition_scan=!partitions;
 	dm->disk.queue=&dm->queue;
 	dm->disk.ops=&dm_ops;
 	dm->disk.private=dm;
@@ -552,6 +555,10 @@ void dm_default_key_binding_release(dm_default_key_binding*binding){
 	}
 	dm_default_key_key_free(&binding->owned_key);
 	explicit_bzero(binding,sizeof(*binding));
+}
+
+int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out){
+	return dm_create_flags(label,targets,count,read_only,false,out);
 }
 
 int dm_remove(gendisk*disk){

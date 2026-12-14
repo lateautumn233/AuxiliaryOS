@@ -110,6 +110,8 @@ extern void dm_default_key_binding_release(dm_default_key_binding*binding);
  * may be NULL. A writable device needs every linear target's device writable.
  */
 extern int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out);
+/* partitions: scan the mapped disk for a partition table (a VHDX's virtual disk) */
+extern int dm_create_flags(const char*label,dm_target*targets,size_t count,bool read_only,bool partitions,gendisk**out);
 /* Remove a device made by dm_create(); EBUSY while it is open. */
 extern int dm_remove(gendisk*disk);
 

@@ -106,6 +106,7 @@ include $(TOPDIR)/user/role-probe/Makefile
 endif
 include $(TOPDIR)/user/bcdedit/Makefile
 include $(TOPDIR)/user/regedit/Makefile
+include $(TOPDIR)/user/vhdmap/Makefile
 include $(TOPDIR)/user/registry-editor/Makefile
 include $(TOPDIR)/user/boot-config/Makefile
 include $(TOPDIR)/user/livewallpaperd/Makefile
