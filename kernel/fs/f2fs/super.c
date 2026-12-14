@@ -388,6 +388,18 @@ int f2fs_mount_readonly(gendisk*disk,file**root_out){
 	return 0;
 }
 
+int f2fs_file_blocks(file*fo,int(*fn)(void*arg,uint64_t logical,uint32_t block),void*arg,
+	uint64_t*size,bool*pinned){
+	optical_node*node;
+	f2fs_inode*inode;
+	/* The caller passes a file of an f2fs mount (or of android_data, which is one) */
+	if(!fo||fo->type!=FILE_NORMAL||!fo->fs||!(node=fo->userdata)||!(inode=node->private)||
+		node->super!=fo->fs->userdata)return EINVAL;
+	if(size)*size=inode->size;
+	if(pinned)*pinned=!!(inode->inline_flags&F2FS_PIN_FILE);
+	return f2fs_for_each_block(inode,fn,arg);
+}
+
 int f2fs_get_uuid(file*root,uint8_t uuid[16]){
 	optical_super*super;
 	f2fs_volume*volume;

@@ -37,7 +37,7 @@ static void ufs_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	if(index==0&&qcom_ufs_key_handoff_enabled()){
 		uint64_t handoff;
 		/* After the register span, so the controller still finds its registers first. */
-		if(!qcom_ufs_key_handoff_page(&handoff))aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,UFS_KEY_HANDOFF_PAGE);
+		if(!qcom_ufs_key_handoff_page(&handoff))aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,UFS_KEY_HANDOFF_SIZE);
 	}
 	aml_bytes_init(&property);
 	aml_bytes_init(&embedded);

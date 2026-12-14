@@ -92,6 +92,7 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_INLINE_XATTR 0x01U
 #define F2FS_INLINE_DATA 0x02U
 #define F2FS_INLINE_DENTRY 0x04U
+#define F2FS_PIN_FILE 0x40U          /* i_inline: GC never moves the blocks */
 #define F2FS_DATA_EXIST 0x08U
 #define F2FS_EXTRA_ATTR 0x20U
 #define F2FS_CASEFOLD_FL 0x40000000U
@@ -267,6 +268,9 @@ extern int f2fs_load_root(optical_super*super);
 extern int f2fs_load(optical_super*super,uint64_t nid,optical_node**node);
 extern int f2fs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);
 extern int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block);
+/* fn(arg,logical,block) for every block below the file size in order (0: a hole), reading each node block
+ * once; a block that is not a valid main-area block in the SIT ends the walk with EIO. */
+extern int f2fs_for_each_block(f2fs_inode*inode,int(*fn)(void*arg,uint64_t logical,uint32_t block),void*arg);
 extern int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length);
 extern int f2fs_read(optical_node*node,uint64_t offset,void*data,size_t length);
 extern int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t length);

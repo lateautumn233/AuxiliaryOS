@@ -114,6 +114,8 @@ extern int dm_create(const char*label,dm_target*targets,size_t count,bool read_o
 extern int dm_create_flags(const char*label,dm_target*targets,size_t count,bool read_only,bool partitions,gendisk**out);
 /* Remove a device made by dm_create(); EBUSY while it is open. */
 extern int dm_remove(gendisk*disk);
+/* Call fn on each target of the mapped device disk under the dm lock, until fn returns nonzero. */
+extern int dm_for_each_target(gendisk*disk,int(*fn)(void*arg,const dm_target*target),void*arg);
 
 /* kernel/drivers/storage/dm/android-super.c: map the logical partitions of a "super" partition. */
 extern int dm_android_super_scan(gendisk*super);

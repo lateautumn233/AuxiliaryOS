@@ -7,6 +7,7 @@
 #include<kernel/storage/ufs-readonly.h>
 #include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/device-mapper.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/fs/f2fs-ns-store.h>
 #include<kernel/fs/fscrypt.h>
@@ -294,7 +295,160 @@ static int unlock_ce(qcom_qtee_session*s,uint32_t hal,void*data){
 	return r;
 }
 
+/* ---- VHDX files the next OS may write (AUX_FBE_WRITABLE) ---- */
+
+static struct{
+	mutex lock;
+	ufs_key_handoff_range ranges[UFS_KEY_HANDOFF_WRITE_MAX];
+	uint32_t count;
+}writable={.lock=mutex_initiator("userdata-writable")};
+
+typedef struct vhdx_block_map{uint32_t*blocks;uint64_t count;}vhdx_block_map;
+
+static int collect_block(void*arg,uint64_t logical,uint32_t block){
+	vhdx_block_map*m=arg;
+	if(logical>=m->count)return EFBIG;
+	m->blocks[logical]=block;
+	return 0;
+}
+
+/* The kernel has no qsort: an in-place heapsort, O(n log n) without recursion or extra memory. */
+static void swap_items(uint8_t*a,uint8_t*b,size_t size){
+	for(size_t i=0;i<size;i++){uint8_t t=a[i];a[i]=b[i];b[i]=t;}
+}
+
+static void sift_down(uint8_t*base,size_t root,size_t n,size_t size,int(*cmp)(const void*,const void*)){
+	for(size_t child;(child=2*root+1)<n;root=child){
+		if(child+1<n&&cmp(base+child*size,base+(child+1)*size)<0)child++;
+		if(cmp(base+root*size,base+child*size)>=0)return;
+		swap_items(base+root*size,base+child*size,size);
+	}
+}
+
+static void sort_items(void*items,size_t n,size_t size,int(*cmp)(const void*,const void*)){
+	uint8_t*base=items;
+	for(size_t i=n/2;i-->0;)sift_down(base,i,n,size,cmp);
+	for(size_t end=n;end>1;){
+		end--;
+		swap_items(base,base+end*size,size);
+		sift_down(base,0,end,size,cmp);
+	}
+}
+
+static int cmp_block(const void*a,const void*b){
+	uint32_t x=*(const uint32_t*)a,y=*(const uint32_t*)b;
+	return x<y?-1:x>y;
+}
+
+static int cmp_range(const void*a,const void*b){
+	const ufs_key_handoff_range*x=a,*y=b;
+	return x->start<y->start?-1:x->start>y->start;
+}
+
+typedef struct target_check{
+	const uint32_t*sorted;      /* the file's blocks, sorted, distinct, no holes */
+	size_t count;
+	gendisk*view;
+	ufs_key_handoff_range*out;
+	uint32_t n,max;
+}target_check;
+
+/* A linear target over the view must cover blocks of the file only: f2fs block N is data unit N of
+ * the partition the view decrypts, sector 8N of the view. */
+static int check_target(void*arg,const dm_target*t){
+	target_check*c=arg;
+	uint64_t unit,units;
+	size_t lo=0,hi;
+	if(t->type==&dm_zero_target)return 0;
+	if(t->type!=&dm_linear_target||t->device!=c->view)return EXDEV;
+	if(!t->length||t->offset%8U||t->length%8U)return EINVAL;
+	unit=t->offset/8U,units=t->length/8U;
+	if(unit+units>UINT32_MAX)return ERANGE;
+	for(hi=c->count;lo<hi;){
+		size_t mid=lo+(hi-lo)/2;
+		if(c->sorted[mid]<unit)lo=mid+1;
+		else hi=mid;
+	}
+	/* distinct sorted blocks: first and last in place means the whole run is the file's */
+	if(lo+units>c->count||c->sorted[lo]!=unit||c->sorted[lo+units-1]!=unit+units-1)return EPERM;
+	if(c->n>=c->max)return ENOSPC;
+	c->out[c->n++]=(ufs_key_handoff_range){(uint32_t)unit,(uint32_t)units};
+	return 0;
+}
+
+/* Sort and merge ranges in place, overlaps included (each was checked against a pinned file). */
+static uint32_t merge_ranges(ufs_key_handoff_range*r,uint32_t n){
+	uint32_t out=0;
+	sort_items(r,n,sizeof(*r),cmp_range);
+	for(uint32_t i=0;i<n;i++){
+		if(out&&(uint64_t)r[out-1].start+r[out-1].count>=r[i].start){
+			uint64_t end=MAX((uint64_t)r[out-1].start+r[out-1].count,(uint64_t)r[i].start+r[i].count);
+			r[out-1].count=(uint32_t)(end-r[out-1].start);
+		}else r[out++]=r[i];
+	}
+	return out;
+}
+
+static int make_writable(file*root,const aux_fbe_writable*req){
+	gendisk*disk=NULL;
+	file*fo=NULL;
+	vhdx_block_map map={0};
+	uint32_t*sorted=NULL;
+	ufs_key_handoff_range*found=NULL,*all=NULL;
+	uint64_t size=0;
+	size_t holes=0,count=0;
+	bool pinned=false;
+	int r;
+	if(!memchr(req->disk,0,sizeof(req->disk))||!memchr(req->path,0,sizeof(req->path))||
+		req->path[0]!='/'||strstr(req->path,"/../")||strstr(req->path,"/./"))return EINVAL;
+	if(!userdata.view)return ENODEV;
+	if(!(disk=blk_disk_get_by_name(req->disk)))return ENODEV;
+	if((r=file_open(root,&fo,req->path+1,FILE_READ|FILE_NOFOLLOW)))goto out;
+	if((r=file_get_size64(fo,&size)))goto out;
+	if(!size||size%4096U||size/4096U>UINT32_MAX){r=EINVAL;goto out;}
+	map.count=size/4096U;
+	if(!(map.blocks=calloc(map.count,sizeof(*map.blocks)))){r=ENOMEM;goto out;}
+	if((r=f2fs_file_blocks(fo,collect_block,&map,&size,&pinned)))goto out;
+	if(!pinned){r=EPERM;log_warn("%s is not pinned: stays read-only",req->path);goto out;}
+	if(!(sorted=malloc(map.count*sizeof(*sorted)))){r=ENOMEM;goto out;}
+	for(uint64_t i=0;i<map.count;i++){
+		if(map.blocks[i])sorted[count++]=map.blocks[i];
+		else holes++;
+	}
+	sort_items(sorted,count,sizeof(*sorted),cmp_block);
+	for(size_t i=1;i<count;i++)if(sorted[i]==sorted[i-1]){r=EIO;goto out;}
+	if(!(found=malloc(UFS_KEY_HANDOFF_WRITE_MAX*sizeof(*found)))||
+		!(all=malloc(2U*UFS_KEY_HANDOFF_WRITE_MAX*sizeof(*all)))){r=ENOMEM;goto out;}
+	target_check c={.sorted=sorted,.count=count,.view=&userdata.view->disk,.out=found,
+		.max=UFS_KEY_HANDOFF_WRITE_MAX};
+	if((r=dm_for_each_target(disk,check_target,&c)))goto out;
+	mutex_lock_uninterruptible(&writable.lock);
+	memcpy(all,writable.ranges,writable.count*sizeof(*all));
+	memcpy(all+writable.count,found,c.n*sizeof(*all));
+	uint32_t merged=merge_ranges(all,writable.count+c.n);
+	if(merged>UFS_KEY_HANDOFF_WRITE_MAX)r=ENOSPC;
+	else if(!(r=qcom_ufs_key_handoff_writable(all,merged))){
+		memcpy(writable.ranges,all,merged*sizeof(*all));
+		writable.count=merged;
+	}
+	mutex_unlock(&writable.lock);
+	if(!r)log_info("%s on %s: %u ranges writable for the next OS (%zu blocks, %zu holes)",req->path,
+		req->disk,c.n,count,holes);
+out:
+	if(r)log_warn("%s on %s stays read-only: %s",req->path,req->disk,strerror(r));
+	free(all);free(found);free(sorted);free(map.blocks);
+	if(fo)file_close(fo);
+	blk_disk_put(disk);
+	return r;
+}
+
 static int userdata_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
+	if(fo->userdata==userdata.root_node&&action==AUX_FBE_WRITABLE){
+		aux_fbe_writable req;
+		if(!mm||!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+		if(mm_copy_from_user(mm,&req,value,sizeof(req)))return EFAULT;
+		return make_writable(fo,&req);
+	}
 	if(fo->userdata!=userdata.root_node||
 		(action!=AUX_FBE_STATUS&&action!=AUX_FBE_UNLOCK))return ENOTTY;
 	if(!mm||!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;

@@ -23,6 +23,7 @@
 #include<strings.h>
 #include<time.h>
 #include<linux/aux-dm.h>
+#include<linux/aux-fbe.h>
 #include"bootdisk.h"
 
 typedef struct volume{int fd;uint64_t bytes;}volume;
@@ -136,6 +137,27 @@ static void record_source(const char*disk,const char*device,const char*file){
 	close(fd);
 }
 
+/* The disk stays read-only here; the kernel checks that it maps the pinned file's own blocks and
+ * lets the next OS write them (AUX_FBE_WRITABLE). A file that fails the check stays read-only. */
+#define USERDATA_VIEW "userdata-view"
+#define USERDATA_ROOT "/data"
+
+static void publish_writable(const char*device,const char*disk,const char*file){
+	aux_fbe_writable request={0};
+	if(strcmp(device,USERDATA_VIEW))return;
+	if(snprintf(request.disk,sizeof(request.disk),"%s",disk)>=(int)sizeof(request.disk)||
+		snprintf(request.path,sizeof(request.path),"%s",file)>=(int)sizeof(request.path)){
+		fprintf(stderr,"vhdmap: %s: name too long, read-only for the next OS\n",file);
+		return;
+	}
+	int fd=open(USERDATA_ROOT,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0){perror(USERDATA_ROOT);return;}
+	if(ioctl(fd,AUX_FBE_WRITABLE,&request)<0)
+		fprintf(stderr,"vhdmap: %s: read-only for the next OS: %s\n",file,strerror(errno));
+	else printf("%s: writable for the next OS\n",file);
+	close(fd);
+}
+
 static int map_file(const char*device,const char*file,const char*label,const map_options*options){
 	const char*base=strrchr(device,'/');
 	base=base?base+1:device;
@@ -182,6 +204,7 @@ static int map_file(const char*device,const char*file,const char*label,const map
 	close(control);
 	printf("created /dev/%s\n",request.name);
 	record_source(request.name,base,file);
+	publish_writable(base,request.name,file);
 	rc=0;
 	if(options->samples){
 		char path[64];

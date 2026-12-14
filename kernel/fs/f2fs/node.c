@@ -339,6 +339,67 @@ int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block){
 	return EFBIG;
 }
 
+typedef struct block_walk{
+	f2fs_inode*inode;
+	uint64_t logical,end;
+	int(*fn)(void*arg,uint64_t logical,uint32_t block);
+	void*arg;
+	uint32_t segment;           /* of sit, UINT32_MAX: none yet */
+	f2fs_sit_entry sit;
+}block_walk;
+
+static int walk_address(block_walk*w,uint32_t block){
+	f2fs_volume*volume=f2fs_volume_of(w->inode->super);
+	int r;
+	if(block){
+		uint32_t segment,offset;
+		if(block==F2FS_NEW_ADDR||block==F2FS_COMPRESS_ADDR||block<volume->main_blkaddr||
+			block>=volume->block_count)return EIO;
+		segment=(block-volume->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
+		offset=(block-volume->main_blkaddr)%F2FS_BLOCKS_PER_SEG;
+		if(segment>=volume->segment_count_main)return EIO;
+		if(segment!=w->segment){
+			if((r=f2fs_sit_lookup(w->inode->super,segment,&w->sit)))return r;
+			w->segment=segment;
+		}
+		if(!f2fs_test_bit(offset,w->sit.valid))return EIO;
+	}
+	return w->fn(w->arg,w->logical++,block);
+}
+
+/* levels 0: a direct node of addresses; 1: an indirect node of direct nodes; 2: double indirect. */
+static int walk_node(block_walk*w,uint32_t nid,unsigned levels){
+	uint8_t*block=NULL;
+	int r=0;
+	if(w->logical>=w->end)return 0;
+	if(nid){
+		if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
+		if((r=f2fs_node_read(w->inode->super,nid,block)))goto out;
+		if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=w->inode->ino){r=EIO;goto out;}
+	}
+	for(unsigned i=0;!r&&i<F2FS_ADDRS_PER_BLOCK&&w->logical<w->end;i++){
+		uint32_t value=block?optical_le32(block+i*sizeof(uint32_t)):0;
+		r=levels?walk_node(w,value,levels-1):walk_address(w,value);
+	}
+out:
+	if(block)f2fs_free(block,F2FS_BLOCK_SIZE);
+	return r;
+}
+
+int f2fs_for_each_block(f2fs_inode*inode,int(*fn)(void*arg,uint64_t logical,uint32_t block),void*arg){
+	static const unsigned levels[5]={0,0,1,1,2};
+	block_walk w={.inode=inode,.fn=fn,.arg=arg,.segment=UINT32_MAX};
+	int r=0;
+	if(!inode||!fn)return EINVAL;
+	if(inode->encrypted||inode->compressed||(inode->inline_flags&F2FS_INLINE_DATA))return ENOTSUP;
+	w.end=(inode->size+F2FS_BLOCK_SIZE-1U)/F2FS_BLOCK_SIZE;
+	for(uint32_t i=0;!r&&i<inode->direct_addrs&&w.logical<w.end;i++)
+		r=walk_address(&w,optical_le32(inode->raw+F2FS_INODE_ADDR_OFFSET+inode->extra_bytes+i*sizeof(uint32_t)));
+	for(unsigned i=0;!r&&i<5U;i++)r=walk_node(&w,f2fs_nid_at(inode,i),levels[i]);
+	if(!r&&w.logical<w.end)r=EFBIG;
+	return r;
+}
+
 int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){
 	uint8_t*bytes=data;
 	while(length){
