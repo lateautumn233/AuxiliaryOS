@@ -1,9 +1,11 @@
-# Map the VHDX files on f2fs volumes (/ and two levels below) as partitioned dm disks
-# before the boot menu looks: their ESPs then offer the loaders inside, Windows Boot
-# Manager first. bootmgrd rescans as disks come, so a slow volume still shows up.
+# Map the VHDX files on the decrypted Android userdata (/data: its root and the plain, unencrypted
+# directories right below it, such as /data/vhdx) as partitioned dm disks before the boot menu looks:
+# their ESPs then offer the loaders inside. The FBE probe publishes the view some seconds into boot,
+# so wait for it; on a boot without the probe vhdmap returns at once. The menu's default entry stays
+# AuxiliaryOS, and bootmgrd rescans as disks come.
 name: vhdmap
 type: service
-description: Map VHDX files on f2fs volumes as disks for the boot menu
+description: Map VHDX files on /data as disks for the boot menu
 wanted-by:
   - system
 before:
@@ -15,4 +17,5 @@ service:
   console: log
   actions:
     start:
-      command: /bin/vhdmap --scan
+      command: /bin/vhdmap --scan=/ --depth 1 --source /dev/userdata-view --wait 20
+      user: root

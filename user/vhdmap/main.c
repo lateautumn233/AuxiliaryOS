@@ -21,6 +21,7 @@
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 #include<strings.h>
+#include<time.h>
 #include<linux/aux-dm.h>
 #include"bootdisk.h"
 
@@ -108,6 +109,9 @@ static void usage(void){
 	puts("labelled after its file name: the boot menu then finds the loaders on their ESPs.");
 	puts("\n  -s, --scan[=DIR]     find the VHDX files to map instead of naming one");
 	puts("  -d, --depth N        with --scan, directory levels below DIR to look in (default 2)");
+	puts("  -S, --source DEV     with --scan, look on this block device only");
+	puts("  -W, --wait SEC       with --source, wait up to SEC seconds for it to appear (only when the");
+	puts("                       kernel publishes the decrypted userdata view: qcom_qtee.query=keymint-ro-fbe)");
 	puts("  -n, --dry-run        print the table, create nothing");
 	puts("  -l, --label LABEL    dm partition label (default: vhdx)");
 	puts("  -w, --writable       allow writes (default: read-only)");
@@ -149,7 +153,7 @@ static int map_file(const char*device,const char*file,const char*label,const map
 		return 1;
 	}
 	printf("%s: virtual disk %llu MiB, block %u KiB, sector %u, %u file extents\n",file,
-		(unsigned long long)(bd.disk_size>>20),bd.block_size/1024,bd.sector_size,bd.ext_count);
+		(unsigned long long)(bd.disk_size>>20),bd.block_size/1024,bd.sector_size,bd.ext.count);
 	table t={0};
 	int rc=1;
 	if(build(&bd,&t))goto done;
@@ -241,7 +245,9 @@ static int walk(struct f2fs_volume*vol,f2fs_u32 ino,const char*path,unsigned dep
 	f2fs_u64 pos=0;
 	int err=f2fs_inode_get(vol,ino,&dir);
 	if(err)return 0;                                    /* unreadable: skipped, not fatal */
-	if(f2fs_is_dir(&dir)&&!f2fs_inode_readable(&dir))err=f2fs_readdir(vol,&dir,&pos,walk_entry_cb,&state);
+	/* plain directories only: an encrypted one (FBE, no key here) is not walked */
+	if(f2fs_is_dir(&dir)&&!f2fs_is_encrypted(&dir)&&!f2fs_inode_readable(&dir))
+		err=f2fs_readdir(vol,&dir,&pos,walk_entry_cb,&state);
 	f2fs_inode_put(vol,&dir);
 	for(size_t i=0;!err&&depth&&i<dirs.count;i++)err=walk(vol,dirs.inos[i],dirs.names[i],depth-1,files);
 	name_free(&dirs);
@@ -286,10 +292,53 @@ out:
 /* getdents64 record (the libc has no dirent.h) */
 typedef struct scan_dirent64{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];}scan_dirent64;
 
-static int scan(const char*dir,unsigned depth,const map_options*options){
+static void scan_device(const char*device,const char*dir,unsigned depth,const map_options*options,
+	unsigned*mapped,unsigned*failed){
+	name_list files={0};
+	if(list_vhdx(device,dir,depth,&files)==0)for(size_t i=0;i<files.count;i++){
+		const char*file=files.names[i],*name=strrchr(file,'/');
+		char label[AUX_DM_NAME_MAX];
+		name=name?name+1:file;
+		size_t stem=strlen(name)-5;
+		snprintf(label,sizeof(label),"%.*s",(int)(stem<sizeof(label)-1?stem:sizeof(label)-1),name);
+		printf("vhdmap: %s: %s\n",device,file);
+		if(map_file(device,file,label,options))(*failed)++;
+		else (*mapped)++;
+	}
+	name_free(&files);
+}
+
+/* The kernel publishes the decrypted userdata view only when its FBE probe runs. */
+static bool view_expected(void){
+	static char line[8192];
+	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
+	ssize_t n=fd<0?-1:read(fd,line,sizeof(line)-1);
+	if(fd>=0)close(fd);
+	if(n<=0)return false;
+	line[n]=0;
+	return strstr(line,"qcom_qtee.query=keymint-ro-fbe")!=NULL;
+}
+
+/* Wait up to seconds for the block device source: the FBE probe publishes it some seconds into boot. */
+static bool wait_source(const char*source,unsigned seconds){
+	struct stat st;
+	for(unsigned tick=0;;tick++){
+		if(!stat(source,&st)&&S_ISBLK(st.st_mode))return true;
+		if(tick>=seconds*10U)return false;
+		struct timespec t={0,100000000};
+		nanosleep(&t,NULL);
+	}
+}
+
+static int scan(const char*dir,unsigned depth,const char*source,const map_options*options){
 	static union{uint64_t alignment;char bytes[2048];}buffer;
 	unsigned mapped=0,failed=0;
 	ssize_t length;
+	if(source){
+		scan_device(source,dir,depth,options,&mapped,&failed);
+		printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
+		return failed?1:0;
+	}
 	int fd=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
 	if(fd<0){perror("/dev");return 1;}
 	while((length=getdents64(fd,buffer.bytes,sizeof(buffer.bytes)))>0)for(ssize_t offset=0;offset<length;){
@@ -302,18 +351,7 @@ static int scan(const char*dir,unsigned depth,const map_options*options){
 		if(entry->name[0]=='.'||!strncmp(entry->name,"dm-",3))continue;
 		snprintf(device,sizeof(device),"/dev/%s",entry->name);
 		if(lstat(device,&st)||!S_ISBLK(st.st_mode))continue;
-		name_list files={0};
-		if(list_vhdx(device,dir,depth,&files)==0)for(size_t i=0;i<files.count;i++){
-			const char*file=files.names[i],*name=strrchr(file,'/');
-			char label[AUX_DM_NAME_MAX];
-			name=name?name+1:file;
-			size_t stem=strlen(name)-5;
-			snprintf(label,sizeof(label),"%.*s",(int)(stem<sizeof(label)-1?stem:sizeof(label)-1),name);
-			printf("vhdmap: %s: %s\n",device,file);
-			if(map_file(device,file,label,options))failed++;
-			else mapped++;
-		}
-		name_free(&files);
+		scan_device(device,dir,depth,options,&mapped,&failed);
 	}
 	close(fd);
 	printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
@@ -325,13 +363,16 @@ int main(int argc,char**argv){
 		{"scan",optional_argument,NULL,'s'},{"depth",required_argument,NULL,'d'},
 		{"dry-run",no_argument,NULL,'n'},{"label",required_argument,NULL,'l'},
 		{"writable",no_argument,NULL,'w'},{"verify",required_argument,NULL,'v'},
+		{"source",required_argument,NULL,'S'},{"wait",required_argument,NULL,'W'},
 		{"help",no_argument,NULL,'h'},{NULL,0,NULL,0},
 	};
 	map_options map={0};
-	const char*label="vhdx",*scan_dir=NULL;
-	unsigned depth=SCAN_DEFAULT_DEPTH;
+	const char*label="vhdx",*scan_dir=NULL,*source=NULL;
+	unsigned depth=SCAN_DEFAULT_DEPTH,wait=0;
 	int c;
-	while((c=getopt_long(argc,argv,"s::d:nl:wv:h",options,NULL))!=-1)switch(c){
+	while((c=getopt_long(argc,argv,"s::d:nl:wv:S:W:h",options,NULL))!=-1)switch(c){
+		case 'S':source=optarg;break;
+		case 'W':wait=(unsigned)strtoul(optarg,NULL,0);break;
 		case 's':scan_dir=optarg?optarg:SCAN_DEFAULT_DIR;break;
 		case 'd':depth=(unsigned)strtoul(optarg,NULL,0);break;
 		case 'n':map.dry=true;break;
@@ -343,7 +384,11 @@ int main(int argc,char**argv){
 	}
 	if(scan_dir){
 		if(argc!=optind){usage();return 2;}
-		return scan(scan_dir,depth,&map);
+		if(source&&wait){
+			if(!view_expected()){printf("vhdmap: %s is not published on this boot\n",source);return 0;}
+			if(!wait_source(source,wait)){printf("vhdmap: %s did not appear in %u s\n",source,wait);return 0;}
+		}
+		return scan(scan_dir,depth,source,&map);
 	}
 	if(argc-optind!=2){usage();return 2;}
 	return map_file(argv[optind],argv[optind+1],label,&map);
