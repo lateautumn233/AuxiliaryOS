@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Wrapped inline-crypto keys handed to the next OS on the same boot of the secure world.
+ *
+ * With qcom_ufs.key_handoff=1 one page below 4 GiB is reserved for the machine handoff (it is
+ * EfiReservedMemoryType in the EFI memory map) and published as the second memory resource of the
+ * UFS host controller's _CRS. The KeyMint read-only FBE probe records there the 100-byte ephemeral
+ * wrapped keys it converted: the userdata metadata key and the DE keys, with the userdata extent.
+ * They are only usable through this boot's HWKM; no raw key, sw secret or PIN is stored. The next OS
+ * copies the page and clears it.
+ *
+ * Layout (little endian), shared with the Windows winufs miniport (src/uke_ufs_handoff.h).
+ */
+#ifndef KERNEL_STORAGE_UFS_KEY_HANDOFF_H
+#define KERNEL_STORAGE_UFS_KEY_HANDOFF_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<errno.h>
+#include<defines.h>
+
+#define UFS_KEY_HANDOFF_MAGIC 0x484B4655U   /* "UFKH" */
+#define UFS_KEY_HANDOFF_VERSION 1U
+#define UFS_KEY_HANDOFF_PAGE 4096U
+#define UFS_KEY_HANDOFF_ENTRIES 8U
+#define UFS_KEY_HANDOFF_WRAPPED_MAX 112U
+
+enum ufs_key_handoff_role{
+	UFS_KEY_ROLE_METADATA=1,    /* dm-default-key of userdata, DUN = 4 KiB unit in the partition */
+	UFS_KEY_ROLE_DE_SYSTEM=2,   /* unencrypted/key */
+	UFS_KEY_ROLE_DE_USER0=3,    /* misc/vold/user_keys/de/0 */
+	UFS_KEY_ROLE_CE_USER0=4,
+};
+
+typedef struct __attribute__((packed)) ufs_key_handoff_entry{
+	uint32_t role;
+	uint32_t size;              /* bytes of wrapped */
+	uint8_t key_id[16];         /* fscrypt v2 key identifier, zero for the metadata key */
+	uint8_t wrapped[UFS_KEY_HANDOFF_WRAPPED_MAX];
+}ufs_key_handoff_entry;
+
+typedef struct __attribute__((packed)) ufs_key_handoff{
+	uint32_t magic;
+	uint16_t version;
+	uint16_t header_size;       /* offsetof(entries) */
+	uint32_t count;
+	uint32_t lun;               /* SCSI LUN of the userdata partition */
+	uint64_t start_sector;      /* partition start in 512-byte sectors */
+	uint64_t sectors;           /* partition length in 512-byte sectors */
+	uint32_t data_unit;         /* crypto data unit size in bytes (4096) */
+	uint8_t partition_guid[16]; /* GPT unique partition GUID, on-disk byte order */
+	uint32_t reserved[3];
+	ufs_key_handoff_entry entries[UFS_KEY_HANDOFF_ENTRIES];
+}ufs_key_handoff;
+
+_Static_assert(sizeof(ufs_key_handoff_entry)==136,"handoff entry layout");
+_Static_assert(sizeof(ufs_key_handoff)<=UFS_KEY_HANDOFF_PAGE,"handoff fits one page");
+
+struct gendisk;
+
+#ifdef CONFIG_UFS
+extern bool qcom_ufs_key_handoff_enabled(void);
+/* Reserve the page on first use; 0 and its physical address, or errno. */
+extern int qcom_ufs_key_handoff_page(uint64_t*physical);
+/* Record the userdata extent; must precede the first key. */
+extern int qcom_ufs_key_handoff_disk(const struct gendisk*userdata);
+extern int qcom_ufs_key_handoff_add(uint32_t role,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]);
+#else
+header_func bool qcom_ufs_key_handoff_enabled(void){return false;}
+header_func int qcom_ufs_key_handoff_page(uint64_t*physical){(void)physical;return ENOTSUP;}
+header_func int qcom_ufs_key_handoff_disk(const struct gendisk*userdata){(void)userdata;return ENOTSUP;}
+header_func int qcom_ufs_key_handoff_add(uint32_t role,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]){
+	(void)role;(void)wrapped;(void)size;(void)key_id;return ENOTSUP;
+}
+#endif
+
+#endif

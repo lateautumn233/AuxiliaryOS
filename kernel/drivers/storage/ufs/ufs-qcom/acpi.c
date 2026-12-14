@@ -2,6 +2,7 @@
 /* UFS host controllers (UFSn) with their embedded device. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/storage/ufs-key-handoff.h>
 
 #define UFS_DEVICE_NAME "DEV0"
 #define UFS_DEVICE_ADDRESS 0x08
@@ -32,6 +33,11 @@ static void ufs_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 		acpi_dt_error("%s cannot be described; not published",fdt_get_name(context->fdt,node,NULL));
 		aml_bytes_free(&resources);
 		return;
+	}
+	if(index==0&&qcom_ufs_key_handoff_enabled()){
+		uint64_t handoff;
+		/* After the register span, so the controller still finds its registers first. */
+		if(!qcom_ufs_key_handoff_page(&handoff))aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,UFS_KEY_HANDOFF_PAGE);
 	}
 	aml_bytes_init(&property);
 	aml_bytes_init(&embedded);
