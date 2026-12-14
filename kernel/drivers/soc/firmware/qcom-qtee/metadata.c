@@ -288,7 +288,7 @@ static int unlock_ce(qcom_qtee_session*s,uint32_t hal,void*data){
 	crypto_memzero(disk_key,sizeof(disk_key));
 	if(!r){
 		__atomic_store_n(&userdata.unlocked,true,__ATOMIC_RELEASE);
-		log_info("user 0 CE unlocked on read-only /android-data");
+		log_info("user 0 CE unlocked on read-only %s",AUX_FBE_ROOT);
 	}
 	if(s->stopped||s->poisoned||!qcom_keymint_conversion_available(s))userdata.stopped=true;
 	return r;
@@ -321,23 +321,12 @@ out:
 	return r;
 }
 
+/* /data is for everyone: DE can be read and run, and once the CE key is installed written too. The mount and
+ * the UFS firewall stay read-only, so a write still fails (EROFS) without touching the disk. */
 static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
-	if(want&PERM_WRITE)return EROFS;
-	if(want&PERM_RUN)return EACCES;
-	if(!cred->mm)return 0;
-	if(!cred->uid&&perm_capable(cred,NS_CAP_SYS_ADMIN)&&
-		ns_capable(NULL,NS_CAP_SYS_ADMIN))return 0;
-	/* Keep DE private until the CE key is installed. Then use normal VFS
-	 * search and read permissions on each component, including the root. */
-	if(!__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EACCES;
-	want&=~(PERM_ACCESS|PERM_CHDIR);
-	if(!want)return 0;
-	file_perm perm;
-	int r=file_get_perm(fo,&perm);
-	if(r)return r;
-	r=perm_check(cred,perm.uid,perm.gid,perm.mode,perm.acl,want);
-	file_perm_fini(&perm);
-	return r;
+	(void)fo;(void)cred;
+	if((want&PERM_WRITE)&&!__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EROFS;
+	return 0;
 }
 
 static void userdata_release(void*source){
@@ -352,7 +341,7 @@ static int userdata_mount(filesystem*fs,file*root){
 	/* Only the boot probe can supply this private source. */
 	if(fs->source!=&userdata||!userdata.boot_session)return EPERM;
 	fs->source=&userdata.view->disk;
-	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC;
+	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID;
 	int r=userdata.f2fs->fs_mount(fs,root);
 	if(r)return r;
 	r=unlock_de(userdata.boot_session,userdata.boot_hal,&userdata.metadata,userdata.view,root);
@@ -365,34 +354,62 @@ static int userdata_mount(filesystem*fs,file*root){
 	return 0;
 }
 
+/* The view also as block device "userdata-view" for the EFI domain (vhdmap maps the VHDX files on it). It is
+ * never released while mounted: the next OS takes the controller over. */
+static void publish_view(blk_crypto_readonly*v){
+	int r;
+	strlcpy(v->disk.name,"userdata-view",sizeof(v->disk.name));
+	v->disk.dev=blk_alloc_extended_dev();
+	/* The block core checks a disk's policy before its driver and stops the whole UFS firewall on any non-read,
+	 * a flush included (something flushes newly published disks). The view's submit makes the same decision
+	 * itself: reads decrypted, flushes are no-ops (nothing is forwarded), anything else is refused. */
+	v->disk.readonly_policy=NULL;
+	v->disk.registered=false;
+	r=add_disk(&v->disk);
+	if(r){
+		v->disk.registered=true;
+		log_warn("userdata view not published r=%d",r);
+	}else log_info("userdata view published as %s (%llu sectors)",v->disk.name,(unsigned long long)v->disk.capacity);
+}
+
+/* Mount the userdata view read-only on /data and unlock DE on it (see userdata_mount). With qcom_qtee.ce=1 the
+ * session stays usable for a later CE unlock through AUX_FBE_UNLOCK. */
 static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metadata*m,
-	blk_crypto_readonly*v){
+	blk_crypto_readonly*v,bool bound){
 	file*target=NULL;
-	if(!qcom_keymint_conversion_available(s))return EALREADY;
+	if(m->ce_probe&&!qcom_keymint_conversion_available(s))return EALREADY;
+	/* EFI handoff stops the controller with the view's key still bound: mark it retained first */
+	if(bound){
+		int r=qcom_ufs_readonly_retain(m->disk,&v->key);
+		if(r)return r;
+	}
 	userdata.f2fs=fs_driver_lookup("f2fs");
 	if(!userdata.f2fs)return ENODEV;
 	userdata.driver=*userdata.f2fs;
-	strlcpy(userdata.driver.name,"android-data",sizeof(userdata.driver.name));
+	strlcpy(userdata.driver.name,"android_data",sizeof(userdata.driver.name));
 	userdata.driver.fs_probe=NULL;
 	userdata.driver.fs_mount=userdata_mount;
 	userdata.driver.fs_permission=userdata_permission;
 	userdata.driver.fs_ioctl=userdata_ioctl;
 	int r=fs_driver_register(&userdata.driver);
 	if(r)return r;
-	r=file_mkdir(filesystem_get_root(),&target,AUX_FBE_ROOT+1,0700);
+	r=file_mkdir(filesystem_get_root(),&target,AUX_FBE_ROOT+1,0755);
+	if(r==EEXIST)r=file_open(filesystem_get_root(),&target,AUX_FBE_ROOT+1,FILE_READ|FILE_DIR|FILE_NOFOLLOW);
 	if(r)return r;
 	userdata.view=v;
 	userdata.metadata=*m;
 	userdata.boot_session=s;
 	userdata.boot_hal=hal;
-	r=filesystem_mount_ex(target,"android-data","userdata",&userdata,
-		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted,disk_owners",NULL);
+	userdata.stopped=!m->ce_probe;
+	r=filesystem_mount_ex(target,"android_data","userdata",&userdata,
+		MS_RDONLY|MS_NODEV|MS_NOSUID,"ro,allow_mounted,disk_owners",NULL);
 	userdata.boot_session=NULL;
 	userdata.boot_hal=0;
 	if(!r){
 		/* Transfer the disk reference to the mount. */
 		m->disk=NULL;
-		log_info("DE ready on /android-data; waiting for userspace CE unlock");
+		publish_view(v);
+		log_info("DE ready on %s%s",AUX_FBE_ROOT,m->ce_probe?"; waiting for userspace CE unlock":"");
 	}
 	file_close(target);
 	return r;
@@ -401,7 +418,6 @@ static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metada
 int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint8_t*wrapped,size_t size){
 	qcom_keymint_metadata*m=data;
 	blk_crypto_readonly*v=NULL;
-	file*root=NULL;
 	bool bound=false;
 	int r=view_start(m,wrapped,size,&v,&bound);
 	if(!r&&qcom_ufs_key_handoff_enabled()){
@@ -409,13 +425,9 @@ int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint
 		if(!h)h=qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,wrapped,size,NULL);
 		if(h)log_warn("key handoff metadata r=%d",h);
 	}
-	if(!r&&m->ce_probe){
-		r=publish_userdata(s,hal,m,v);
+	if(!r){
+		r=publish_userdata(s,hal,m,v,bound);
 		if(!r)return 0;
-	}else if(!r){
-		r=f2fs_mount_readonly(&v->disk,&root);
-		if(!r)r=unlock_de(s,hal,m,v,root);
-		if(root)file_close(root);
 	}
 	r=view_finish(m,v,bound,r);
 	log_info("fbe read-only continuation r=%d",r);

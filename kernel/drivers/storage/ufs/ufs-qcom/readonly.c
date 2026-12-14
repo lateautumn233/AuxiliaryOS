@@ -347,6 +347,9 @@ static int validate(qcom_ufs*q,const scsi_command*c,uint64_t*lba,uint32_t*blocks
 	end=sector+sectors;
 	if(q->readonly_bound&&lun==q->readonly_lun&&sector<q->readonly_start+q->readonly_sectors&&end>q->readonly_start){
 		unsigned slot_idx,fbe_slot;
+		/* A read of the bound partition without its key only returns ciphertext: refuse it alone (EACCES),
+		 * the firewall goes on. Block-device probes of a published userdata view read the raw partition. */
+		if(c->direction==SCSI_DATA_FROM_DEVICE&&!c->crypt_key&&!c->crypt_keyslot)return EACCES;
 		if(q->readonly_finished||sector<q->readonly_start||end>q->readonly_start+q->readonly_sectors||
 			(sector-q->readonly_start)%8U||sectors%8U||!c->crypt_key||!c->crypt_keyslot||
 			!blk_crypto_keyslot_matches(c->crypt_keyslot,&q->crypto_profile,c->crypt_key))return EROFS;
@@ -377,7 +380,15 @@ int qcom_ufs_readonly_queue_locked(qcom_ufs*q,const scsi_command*c){
 		r=refuse(q);goto out;
 	}
 	q->readonly_last_reason=QCOM_UFS_RO_REASON_NONE;
-	if(validate(q,c,&lba,&blocks)){
+	r=validate(q,c,&lba,&blocks);
+	if(r==EACCES){
+		if(!q->readonly_raw_refused++&&q->dev)
+			dev_warn(q->dev,"read-only firewall: raw read of the bound partition refused (lun %u opcode %#x lba %llu)",
+				(unsigned)c->device->lun,c->cdb[0],(unsigned long long)lba);
+		r=EROFS;
+		goto out;
+	}
+	if(r){
 		reason=c->device->lun==0xc4?QCOM_UFS_RO_REASON_RPMB:q->readonly_last_reason;
 		r=refuse_reason(q,reason?reason:QCOM_UFS_RO_REASON_COMMAND);
 		goto out;
@@ -695,6 +706,18 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	}
 	mutex_unlock(&q->host->lock);
 	return r;
+}
+
+/* The bound key stays for a view kept until the EFI handoff (qcom_ufs.userdata_view): the controller may then be
+ * stopped with it bound. qcom_ufs_handoff_stop still requires nothing in flight and no write window. */
+int qcom_ufs_readonly_retain(gendisk*d,const blk_crypto_key*key){
+	qcom_ufs*q=owner(d);
+	int r;
+	if(!q||!key||!q->readonly_bound||q->readonly_finished||q->readonly_key!=key)return EINVAL;
+	if((r=mutex_lock(&q->host->lock)))return r;
+	q->readonly_retained=true;
+	mutex_unlock(&q->host->lock);
+	return 0;
 }
 
 int qcom_ufs_readonly_arm_fs_verified(gendisk*d,const blk_crypto_key*key,

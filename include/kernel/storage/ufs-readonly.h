@@ -68,6 +68,7 @@ extern bool qcom_ufs_readonly_metadata(const gendisk*metadata,const gendisk*user
 extern int qcom_ufs_readonly_bind(gendisk*disk,const blk_crypto_key*key);
 extern int qcom_ufs_readonly_bind_fbe(gendisk*disk,const blk_crypto_key*key);
 extern int qcom_ufs_readonly_finish(gendisk*disk,const blk_crypto_key*key);
+extern int qcom_ufs_readonly_retain(gendisk*disk,const blk_crypto_key*key);
 extern int qcom_ufs_readonly_arm_fs_verified(gendisk*disk,
 	const blk_crypto_key*key,const void*owner,qcom_ufs_fs_verifier**verifier);
 extern int qcom_ufs_readonly_disarm_fs_verified(gendisk*disk,
@@ -100,6 +101,7 @@ header_func bool qcom_ufs_readonly_metadata(const gendisk*m,const gendisk*u,cons
 header_func int qcom_ufs_readonly_bind(gendisk*disk,const blk_crypto_key*key){(void)disk;(void)key;return ENOTSUP;}
 header_func int qcom_ufs_readonly_bind_fbe(gendisk*disk,const blk_crypto_key*key){(void)disk;(void)key;return ENOTSUP;}
 header_func int qcom_ufs_readonly_finish(gendisk*disk,const blk_crypto_key*key){(void)disk;(void)key;return ENOTSUP;}
+header_func int qcom_ufs_readonly_retain(gendisk*disk,const blk_crypto_key*key){(void)disk;(void)key;return ENOTSUP;}
 header_func int qcom_ufs_readonly_arm_fs_verified(gendisk*disk,
 	const blk_crypto_key*key,const void*owner,qcom_ufs_fs_verifier**verifier){
 	(void)disk;(void)key;(void)owner;(void)verifier;return ENOTSUP;

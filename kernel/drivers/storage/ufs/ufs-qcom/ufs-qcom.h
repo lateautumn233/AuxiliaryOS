@@ -428,6 +428,8 @@ typedef struct qcom_ufs{
 	scsi_command readonly_command;
 	scsi_device readonly_device;
 	bool readonly_pending,readonly_bound,readonly_finished,readonly_window_open;
+	uint64_t readonly_raw_refused;      /* unkeyed reads of the bound partition refused without a stop */
+	bool readonly_retained;             /* the bound key stays for a view the next OS boots from */
 	rpmb_device rpmb;
 	bool rpmb_sense_done;
 	int rpmb_sense_error;

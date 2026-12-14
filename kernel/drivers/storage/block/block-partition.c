@@ -130,10 +130,13 @@ void block_partition_utf16_name(const uint8_t*entry,size_t entry_size,char*name,
 	name[used]=0;
 }
 
+dev_t blk_alloc_extended_dev(void){
+	return makedev(BLOCK_EXTENDED_MAJOR,__atomic_fetch_add(&block_extended_minor,1U,__ATOMIC_RELAXED));
+}
+
 static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t count,
 	const char*label,const blk_partition_info*info,gendisk**out){
 	gendisk*p;
-	unsigned extended_minor;
 	int used;
 	if(unlikely(!d||index>=BLOCK_MAX_PARTITIONS||!count))return EINVAL;
 	if(unlikely(start>d->capacity||count>d->capacity-start||d->start_sector>UINT64_MAX-start))return ERANGE;
@@ -145,10 +148,7 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 	}
 	if(index<BLOCK_LEGACY_PARTITIONS)
 		p->dev=makedev(major(d->dev),minor(d->dev)+index+1U);
-	else{
-		extended_minor=__atomic_fetch_add(&block_extended_minor,1U,__ATOMIC_RELAXED);
-		p->dev=makedev(BLOCK_EXTENDED_MAJOR,extended_minor);
-	}
+	else p->dev=blk_alloc_extended_dev();
 	if(label)strlcpy(p->part_label,label,sizeof(p->part_label));
 	p->partition.number=index+1U;
 	if(info)p->partition=*info;

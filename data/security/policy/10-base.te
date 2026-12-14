@@ -21,6 +21,7 @@ type file_t, object_type;
 type exec_t, object_type;
 type confd_exec_t, object_type;
 type user_file_t, object_type;
+type android_data_t, object_type;
 type device_t, object_type;
 type null_device_t, object_type;
 type test_device_reader_t, object_type;
@@ -76,6 +77,11 @@ allow user_t exec_t:file { open read getattr execute execute_no_trans };
 allow user_t file_t:dir { open read getattr search };
 allow user_t exec_t:dir { open read getattr search };
 allow user_t user_file_t:file *;
+# the decrypted Android userdata on /data: everyone may read and run it, and write once CE is unlocked
+# (android_data refuses writes before that; the mount and the UFS firewall stay read-only anyway)
+allow user_t android_data_t:file *;
+allow user_t android_data_t:dir *;
+allow user_t android_data_t:lnk_file *;
 allow user_t null_device_t:chr_file { open read write getattr ioctl };
 allow test_device_reader_t null_device_t:chr_file { open read };
 allow test_device_reader_t device_t:chr_file { open read write };
@@ -104,6 +110,7 @@ genfs kifs "/bin" system_u:object_r:exec_t:s0
 genfs kifs "/bin/confd" system_u:object_r:confd_exec_t:s0
 genfs proc "/" system_u:object_r:proc_t:s0
 genfs sysfs "/" system_u:object_r:sysfs_t:s0
+genfs android_data "/" system_u:object_r:android_data_t:s0
 fs_use_xattr tmpfs system_u:object_r:file_t:s0
 fs_use_xattr ext4 system_u:object_r:file_t:s0
 file_context "/bin" system_u:object_r:exec_t:s0

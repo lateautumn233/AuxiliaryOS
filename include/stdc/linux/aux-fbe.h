@@ -4,7 +4,7 @@
 #include<sys/ioctl.h>
 
 /* Only on the root of the read-only Android userdata mount. */
-#define AUX_FBE_ROOT "/android-data"
+#define AUX_FBE_ROOT "/data"
 typedef struct aux_fbe_pin{
 	char digits[32];
 }aux_fbe_pin;

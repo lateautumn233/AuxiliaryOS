@@ -514,6 +514,8 @@ extern gendisk*blk_disk_get_by_name(const char*name);
 extern gendisk*blk_disk_get_by_partlabel(const char*label);
 extern void blk_disk_put(gendisk*disk);
 extern int add_disk(gendisk*disk);
+/* A device number under BLOCK_EXTENDED_MAJOR, for disks without a major of their own */
+extern dev_t blk_alloc_extended_dev(void);
 extern gendisk*blk_file_disk(file*fo);
 extern int blk_partition_edit(file*fo,bool acquire);
 extern int blk_partition_edit_claim(gendisk*disk,file*owner,bool acquire);
