@@ -360,9 +360,9 @@ static void publish_view(blk_crypto_readonly*v){
 	int r;
 	strlcpy(v->disk.name,"userdata-view",sizeof(v->disk.name));
 	v->disk.dev=blk_alloc_extended_dev();
-	/* The block core checks a disk's policy before its driver and stops the whole UFS firewall on any non-read,
-	 * a flush included (something flushes newly published disks). The view's submit makes the same decision
-	 * itself: reads decrypted, flushes are no-ops (nothing is forwarded), anything else is refused. */
+	/* The block core checks a disk's policy before its driver and refuses any non-read, a flush included
+	 * (something flushes newly published disks). The view's submit makes the decision itself: reads
+	 * decrypted, flushes are no-ops (nothing is forwarded), anything else is refused. */
 	v->disk.readonly_policy=NULL;
 	v->disk.registered=false;
 	r=add_disk(&v->disk);

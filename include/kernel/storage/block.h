@@ -380,6 +380,7 @@ extern void blk_queue_init(request_queue*queue);
 extern void blk_readonly_init(blk_readonly_policy*policy);
 extern int blk_readonly_check(blk_readonly_policy*policy,bio_op op);
 extern int blk_readonly_refuse(blk_readonly_policy*policy);
+extern int blk_readonly_reject(blk_readonly_policy*policy);
 extern bool blk_readonly_stopped(blk_readonly_policy*policy);
 extern int blk_readonly_window_begin(blk_readonly_policy*policy,gendisk*disk,
 	sector_t start,sector_t sectors);

@@ -80,6 +80,13 @@ static int refuse_reason(qcom_ufs*q,qcom_ufs_readonly_reason reason){
 
 static int refuse(qcom_ufs*q){return refuse_reason(q,QCOM_UFS_RO_REASON_COMMAND);}
 
+/* A request that would change the medium or its cache. Outside a write window it is refused alone: the
+ * firewall goes on and the UFS keeps its state. */
+static bool write_request(const scsi_command*c){
+	return scsi_readonly_is_write_opcode(c->cdb[0])||c->cdb[0]==SCSI_OP_SYNCHRONIZE_CACHE||
+		c->cdb[0]==0x91||c->direction==SCSI_DATA_TO_DEVICE;   /* SYNCHRONIZE CACHE(16), anything sending data */
+}
+
 static int find_readonly_fbe_slot(const qcom_ufs*q,const blk_crypto_key*key,unsigned*slot_out){
 	if(!q||!key)return ENOENT;
 	for(unsigned i=0;i<q->readonly_fbe_count;i++)
@@ -380,6 +387,13 @@ int qcom_ufs_readonly_queue_locked(qcom_ufs*q,const scsi_command*c){
 		r=refuse(q);goto out;
 	}
 	q->readonly_last_reason=QCOM_UFS_RO_REASON_NONE;
+	if(c->device->lun!=UFS_UPIU_RPMB_WLUN&&!q->readonly_window_open&&write_request(c)){
+		if(!q->readonly_writes_refused++&&q->dev)
+			dev_warn(q->dev,"read-only firewall: write request refused (lun %u opcode %#x)",
+				(unsigned)c->device->lun,c->cdb[0]);
+		r=blk_readonly_reject(&q->readonly)?:EROFS;
+		goto out;
+	}
 	r=validate(q,c,&lba,&blocks);
 	if(r==EACCES){
 		if(!q->readonly_raw_refused++&&q->dev)

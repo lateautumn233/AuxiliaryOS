@@ -16,7 +16,8 @@ int blk_readonly_check(blk_readonly_policy*policy,bio_op op){
 		else if(op==BIO_READ)r=0;
 		else if(policy->window_open&&(op==BIO_WRITE||op==BIO_FLUSH))r=0;
 		else{
-			policy->stopped=true,policy->refused++;
+			/* a write is refused alone: the disk below keeps serving reads */
+			policy->refused++;
 			r=EROFS;
 		}
 	}
@@ -34,6 +35,16 @@ int blk_readonly_refuse(blk_readonly_policy*policy){
 	}
 	spinlock_unlock(&policy->lock);
 	return 0;
+}
+
+/* Refuse one write without stopping the policy: count it, EROFS while enabled. */
+int blk_readonly_reject(blk_readonly_policy*policy){
+	int r=0;
+	if(!policy)return 0;
+	spinlock_lock(&policy->lock);
+	if(policy->enabled)policy->refused++,r=EROFS;
+	spinlock_unlock(&policy->lock);
+	return r;
 }
 
 bool blk_readonly_stopped(blk_readonly_policy*policy){

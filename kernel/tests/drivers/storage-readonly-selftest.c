@@ -211,10 +211,11 @@ static int mcq_submission_test(bool coherent){
 		q->readonly_completed==reads,"only guarded submitted reads reach and complete the fake controller");
 	cdb[8]=1;
 	check(scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_TO_DEVICE,buffer,4096,NULL)==EROFS&&
-		blk_readonly_stopped(&q->readonly)&&!q->mcq_inflight&&!q->readonly_pending,
-		"refused write returns without a pending SQ or completion wait");
-	check(scsi_read_blocks(d,0,1,buffer)==EROFS&&f->submitted==reads+3,
-		"stopped session refuses a later read before any SQ doorbell");
+		!blk_readonly_stopped(&q->readonly)&&q->readonly_writes_refused==1&&!q->mcq_inflight&&
+		!q->readonly_pending&&f->submitted==reads+3,
+		"refused write returns without a pending SQ, a completion wait or a firewall stop");
+	check(!scsi_read_blocks(d,0,1,buffer)&&f->submitted==reads+4,
+		"a read after the refused write still reaches the controller");
 	result=mutex_trylock(&q->host->lock);
 	check(!result,"refusal releases the real SCSI host mutex");
 	if(!result)mutex_unlock(&q->host->lock);
@@ -453,14 +454,15 @@ static int storage_readonly_selftest(void){
 		check(!blk_read(&f->view.disk,0,f->buffer,4096)&&!f->bad&&f->programs==1&&f->buffer[0]==0x35,"partition offset applies once and first DUN is zero");
 		f->expected_sector=136,f->expected_dun=1;
 		check(!blk_read(&f->view.disk,8,f->buffer,sizeof(f->buffer))&&!f->bad&&f->programs==1,"relative DUN and multi-unit read reuse held slot");
-		check(blk_read(&f->view.disk,1,f->buffer,4096)==EROFS&&f->reads==2,"misaligned sector reaches no lower command");
+		check(blk_read(&f->view.disk,1,f->buffer,4096)==EINVAL&&f->reads==2,"misaligned sector reaches no lower command");
 		/* An alignment refusal is terminal; use a fresh fixture below. */
 		check(!blk_crypto_readonly_destroy(&f->view)&&f->clears==1&&!f->bad,"evict owned slot once after synchronous children drain");
 		check(!blk_crypto_profile_destroy(&f->profile),"destroy emptied profile");
 		check(!init(f)&&!blk_crypto_readonly_start(&f->view),"new fixture for mutation refusal");
 		bio b={.disk=&f->view.disk,.op=op};
-		check(submit_bio(&b)==EROFS&&blk_readonly_stopped(&f->policy)&&!f->reads,"WRITE FLUSH and RESET fail before dispatch");
-		check(blk_read(&f->view.disk,0,f->buffer,4096)==EROFS&&!f->reads,"refusal makes subsequent reads terminal");
+		check(submit_bio(&b)==EROFS&&!blk_readonly_stopped(&f->policy)&&!f->reads,"WRITE FLUSH and RESET fail before dispatch");
+		f->expected_sector=128,f->expected_dun=0;
+		check(!blk_read(&f->view.disk,0,f->buffer,4096)&&f->reads==1&&!f->bad,"a refused write leaves later reads working");
 		check(!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"cleanup never synthesizes a flush");
 	}
 	check(!init(f),"new fixture for bounds and lifetime");

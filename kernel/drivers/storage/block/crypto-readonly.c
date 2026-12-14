@@ -27,7 +27,7 @@ static int submit(gendisk*disk,bio*b){
 	int r;
 	/* A flush has nothing to write back here, and a read that is not whole 4 KiB data units (a file system
 	 * probe of a newly published view reads 512-byte sectors) cannot be decrypted: neither may stop the
-	 * shared read-only firewall, which would end all UFS I/O. Every other non-read still stops it. */
+	 * shared read-only firewall, which would end all UFS I/O. Any other non-read is a write: refused alone. */
 	if(b->op==BIO_FLUSH&&!b->bytes){
 		bio_endio(b,0);
 		return 0;
@@ -39,7 +39,7 @@ static int submit(gendisk*disk,bio*b){
 	if(b->op!=BIO_READ||b->crypt_keyslot||!v->started){
 		log_warn("crypto view refused op=%d sector=%llu bytes=%zu",(int)b->op,(unsigned long long)b->sector,
 			(size_t)b->bytes);
-		r=blk_readonly_refuse(v->source->parent->readonly_policy);
+		r=blk_readonly_reject(v->source->parent->readonly_policy);
 		bio_endio(b,r?:EROFS);
 		return 0;
 	}
