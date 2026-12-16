@@ -34,11 +34,13 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
-#include"goodix-berlin-wire.h"
 
-#define BRL_XFER_MAX              1024U
-#define BRL_RESET_DELAY_MS        100U
-#define BRL_MODE_ATTEMPTS         3U
+#include "goodix-berlin-wire.h"
+
+#define BRL_SPI_READ_PREFIX 8U
+#define BRL_SPI_WRITE_PREFIX 5U
+#define BRL_RESET_DELAY_MS 100U
+#define BRL_MODE_ATTEMPTS 3U
 
 typedef struct brl_ts{
 	spi_device*spi;
@@ -57,75 +59,44 @@ typedef struct brl_ts{
 	bool input_registered;
 	bool irq_registered;
 	bool worker_started;
-	bool running;
 	bool irq_pending;
 	bool stopping;
-	uint32_t touch_data_addr;
-	uint32_t cmd_addr;
+	bool active;
+	brl_map map;
 	unsigned irq;
-	unsigned irq_events;
-	mutex lock;
 	completion irq_event;
 	task*irq_worker;
-	uint8_t*buf;
-	uint8_t event[BRL_EVENT_SIZE];
+	uint8_t tx[BRL_IC_INFO_MAX_LEN+BRL_SPI_READ_PREFIX];
+	uint8_t rx[BRL_IC_INFO_MAX_LEN+BRL_SPI_READ_PREFIX];
 }brl_ts;
 
-static int brl_read(brl_ts*ts,uint32_t addr,void*data,size_t count){
-	spi_transfer transfer;
-	size_t length=BRL_SPI_READ_PREFIX+count;
-	int r;
-	if(unlikely(!count||length>BRL_XFER_MAX))return EINVAL;
-	memset(ts->buf,0xff,BRL_SPI_READ_PREFIX);
-	ts->buf[0]=BRL_SPI_READ_FLAG;
-	ts->buf[1]=(uint8_t)(addr>>24);
-	ts->buf[2]=(uint8_t)(addr>>16);
-	ts->buf[3]=(uint8_t)(addr>>8);
-	ts->buf[4]=(uint8_t)addr;
-	memzero(ts->buf+BRL_SPI_READ_PREFIX,count);
-	transfer=(spi_transfer){.tx_buf=ts->buf,.rx_buf=ts->buf,.len=length};
-	if((r=spi_sync_transfer(ts->spi,&transfer,1))!=0)return r;
-	memcpy(data,ts->buf+BRL_SPI_READ_PREFIX,count);
-	return 0;
+/* Probe owns the bus buffers until the single event worker starts. Keep
+ * DMA receive storage separate from the transmit command and dummy bytes. */
+static int brl_transfer(brl_ts*ts,uint32_t addr,const void*src,void*dst,size_t n){
+	size_t prefix=dst?BRL_SPI_READ_PREFIX:BRL_SPI_WRITE_PREFIX;
+	if(!n||n>BRL_IC_INFO_MAX_LEN)return EINVAL;
+	ts->tx[0]=dst?0xf1:0xf0;
+	for(unsigned i=0;i<4;i++)ts->tx[1+i]=(uint8_t)(addr>>(24-8*i));
+	if(dst){
+		memset(ts->tx+5,0xff,3);
+		memzero(ts->tx+prefix,n);
+	}else memcpy(ts->tx+prefix,src,n);
+	spi_transfer xfer={.tx_buf=ts->tx,.rx_buf=dst?ts->rx:NULL,.len=prefix+n};
+	int r=spi_sync_transfer(ts->spi,&xfer,1);
+	if(!r&&dst)memcpy(dst,ts->rx+prefix,n);
+	return r;
 }
 
-static int brl_write(brl_ts*ts,uint32_t addr,const void*data,size_t count){
-	spi_transfer transfer;
-	size_t length=BRL_SPI_WRITE_PREFIX+count;
-	if(unlikely(!count||length>BRL_XFER_MAX))return EINVAL;
-	ts->buf[0]=BRL_SPI_WRITE_FLAG;
-	ts->buf[1]=(uint8_t)(addr>>24);
-	ts->buf[2]=(uint8_t)(addr>>16);
-	ts->buf[3]=(uint8_t)(addr>>8);
-	ts->buf[4]=(uint8_t)addr;
-	memcpy(ts->buf+BRL_SPI_WRITE_PREFIX,data,count);
-	transfer=(spi_transfer){.tx_buf=ts->buf,.len=length};
-	return spi_sync_transfer(ts->spi,&transfer,1);
+static int brl_read(brl_ts*ts,uint32_t addr,void*dst,size_t n){
+	return brl_transfer(ts,addr,NULL,dst,n);
 }
 
-/* A missing or silent chip leaves the bus idle level, all 0x00 or all 0xff. */
-static bool brl_is_dummy(const uint8_t*data,size_t size){
-	for(size_t i=0;i<size;i++)if(data[i]>0&&data[i]<0xff)return false;
-	return true;
+static int brl_write(brl_ts*ts,uint32_t addr,const void*src,size_t n){
+	return brl_transfer(ts,addr,src,NULL,n);
 }
 
 static void brl_set_reset(brl_ts*ts,bool run){
 	if(ts->reset_gpio)gpiod_set_value(ts->reset_gpio,run?ts->reset_run:!ts->reset_run);
-}
-
-static int brl_dev_confirm(brl_ts*ts){
-	uint8_t tx[8],rx[8];
-	int r;
-	memset(tx,BRL_DEV_CONFIRM_VAL,sizeof(tx));
-	for(unsigned i=0;i<3U;i++){
-		if((r=brl_write(ts,BRL_BOOTOPTION_ADDR,tx,sizeof(tx)))!=0)return r;
-		if((r=brl_read(ts,BRL_BOOTOPTION_ADDR,rx,sizeof(rx)))!=0)return r;
-		if(!memcmp(tx,rx,sizeof(tx)))return 0;
-		usleep(5000);
-	}
-	dev_err(&ts->dev,"device confirm failed: %02x %02x %02x %02x %02x %02x %02x %02x",
-		rx[0],rx[1],rx[2],rx[3],rx[4],rx[5],rx[6],rx[7]);
-	return ENODEV;
 }
 
 static void brl_power_off(brl_ts*ts){
@@ -134,11 +105,6 @@ static void brl_power_off(brl_ts*ts){
 	if(ts->vddio_on&&!regulator_disable(ts->vddio))ts->vddio_on=false;
 }
 
-/*
- * Vendor sequence: hold reset, VDDIO then 5 ms, AVDD then 15 ms, release
- * reset. The firmware answers the boot option handshake within a few ms and
- * needs about 100 ms more to scan.
- */
 static int brl_power_on(brl_ts*ts){
 	int r;
 	brl_set_reset(ts,false);
@@ -154,8 +120,6 @@ static int brl_power_on(brl_ts*ts){
 	}
 	usleep(15000);
 	brl_set_reset(ts,true);
-	usleep(4000);
-	if((r=brl_dev_confirm(ts))!=0)goto fail;
 	msleep(BRL_RESET_DELAY_MS);
 	return 0;
 fail:
@@ -163,69 +127,20 @@ fail:
 	return r;
 }
 
-static int brl_read_version(brl_ts*ts){
-	/* rom_pid[6] rom_vid[4] patch_pid[8] patch_vid[5] sensor_id reserved[2] checksum */
-	uint8_t v[28];
-	char pid[9];
-	int r;
-	if((r=brl_read(ts,BRL_FW_VERSION_ADDR,v,sizeof(v)))!=0)return r;
-	if(!brl_checksum_valid(v,sizeof(v))){
-		dev_err(&ts->dev,"firmware version checksum error");
-		return EINVAL;
-	}
-	memcpy(pid,v+10,8);
-	pid[8]=0;
-	dev_info(&ts->dev,"firmware %s patch %02x%02x%02x%02x sensor %u",
-		pid,v[18],v[19],v[20],v[21],v[23]);
+static int brl_identify(brl_ts*ts){
+	uint8_t version[28],size[2];
+	int r=brl_read(ts,BRL_FW_VERSION_ADDR,version,sizeof(version));
+	if(r)return r;
+	if(!brl_checksum_valid(version,sizeof(version))||memcmp(version+10,"9916",4))return ENODEV;
+	if((r=brl_read(ts,BRL_IC_INFO_ADDR,size,sizeof(size))))return r;
+	unsigned n=brl_le16(size);
+	if(n<32||n>BRL_IC_INFO_MAX_LEN)return EINVAL;
+	/* Use the otherwise idle TX buffer after the synchronous transfer. */
+	if((r=brl_read(ts,BRL_IC_INFO_ADDR,ts->tx,n)))return r;
+	if(!brl_parse_map(ts->tx,n,&ts->map))return EINVAL;
+	dev_info(&ts->dev,"GT9916 patch %02x%02x%02x%02x events %#x commands %#x",
+		version[18],version[19],version[20],version[21],ts->map.event,ts->map.command);
 	return 0;
-}
-
-static int brl_parse_ic_info(brl_ts*ts,const uint8_t*data,size_t length){
-	/* length, version (16 bytes), features (10 bytes), drv/sen/button/force counts */
-	size_t offset=2U+16U+10U+4U;
-	if(offset>=length)goto invalid;
-	/* active scan rate, mutual, self tx, self rx and stylus frequency tables */
-	for(unsigned i=0;i<5U;i++){
-		offset+=1U+(size_t)data[offset]*2U;
-		if(offset>=length)goto invalid;
-	}
-	/* misc: cmd_addr at 0, touch_data_addr at 44 */
-	if(offset+48U>length)goto invalid;
-	ts->cmd_addr=brl_le32(data+offset);
-	ts->touch_data_addr=brl_le32(data+offset+44U);
-	return 0;
-invalid:
-	dev_err(&ts->dev,"IC info too short (offset %zu length %zu)",offset,length);
-	return EINVAL;
-}
-
-static int brl_get_ic_info(brl_ts*ts){
-	uint8_t*data;
-	uint16_t length;
-	int r;
-	if((r=brl_read(ts,BRL_IC_INFO_ADDR,&length,sizeof(length)))!=0)return r;
-	length=brl_le16((uint8_t*)&length);
-	if(length<BRL_CHECKSUM_SIZE||length>=BRL_IC_INFO_MAX_LEN){
-		dev_err(&ts->dev,"invalid IC info length %u",(unsigned)length);
-		return EINVAL;
-	}
-	if(!(data=malloc(length)))return ENOMEM;
-	r=brl_read(ts,BRL_IC_INFO_ADDR,data,length);
-	if(!r&&brl_is_dummy(data,length)){
-		dev_err(&ts->dev,"IC info reads back bus idle data");
-		r=ENODEV;
-	}else if(!r&&!brl_checksum_valid(data,length)){
-		dev_err(&ts->dev,"IC info checksum error");
-		r=EINVAL;
-	}
-	if(!r)r=brl_parse_ic_info(ts,data,length);
-	free(data);
-	if(!r&&!ts->touch_data_addr){
-		dev_err(&ts->dev,"IC info has no touch data address");
-		r=EINVAL;
-	}
-	if(!r)dev_dbg(&ts->dev,"touch data at %#x, commands at %#x",ts->touch_data_addr,ts->cmd_addr);
-	return r;
 }
 
 /* Byte 0 status, 1 ack, 2 length, 3 command, then data and a 16-bit sum from the length byte on. */
@@ -234,7 +149,7 @@ static int brl_send_cmd(brl_ts*ts,uint8_t cmd,const uint8_t*data,uint8_t count){
 	uint8_t length=(uint8_t)(4U+count);
 	uint16_t sum=0;
 	int r;
-	if(!ts->cmd_addr||count>BRL_CMD_LEN-6U)return EINVAL;
+	if(!ts->map.command||count>BRL_CMD_LEN-6U)return EINVAL;
 	tx[2]=length;
 	tx[3]=cmd;
 	if(count)memcpy(tx+4,data,count);
@@ -242,9 +157,9 @@ static int brl_send_cmd(brl_ts*ts,uint8_t cmd,const uint8_t*data,uint8_t count){
 	tx[length]=(uint8_t)sum;
 	tx[length+1U]=(uint8_t)(sum>>8);
 	for(unsigned attempt=0;attempt<6U;attempt++){
-		if((r=brl_write(ts,ts->cmd_addr,tx,sizeof(tx)))!=0)return r;
+		if((r=brl_write(ts,ts->map.command,tx,sizeof(tx)))!=0)return r;
 		for(unsigned poll=0;poll<6U;poll++){
-			if((r=brl_read(ts,ts->cmd_addr,rx,sizeof(rx)))!=0)return r;
+			if((r=brl_read(ts,ts->map.command,rx,sizeof(rx)))!=0)return r;
 			if(rx[1]==BRL_CMD_ACK_OK){
 				usleep(4000);
 				return 0;
@@ -266,127 +181,99 @@ static int brl_send_cmd(brl_ts*ts,uint8_t cmd,const uint8_t*data,uint8_t count){
  * on-chip coordinate report, as the vendor driver does when it leaves that
  * mode. Nothing reads the mode back: only both commands acknowledged count.
  */
-static int brl_select_coordinates(brl_ts*ts){
-	static const uint8_t raw_off[]={2,0};
-	static const uint8_t coord_on[]={1};
-	int r=0;
-	for(unsigned attempt=1;attempt<=BRL_MODE_ATTEMPTS;attempt++){
-		if(!(r=brl_send_cmd(ts,BRL_CMD_RAW_DATA,raw_off,sizeof(raw_off)))&&
-		   !(r=brl_send_cmd(ts,BRL_CMD_COORD,coord_on,sizeof(coord_on))))
-			return 0;
-		dev_dbg(&ts->dev,"coordinate report switch attempt %u: %s",attempt,strerror(r));
+static int brl_configure(brl_ts*ts){
+	static const uint8_t raw_off[]={2,0},coord_on[]={1};
+	int r=ENODEV;
+	for(unsigned i=0;i<4;i++){
+		if(i)msleep(20);
+		r=brl_identify(ts);
+		if(!r||r==ESHUTDOWN)break;
 	}
-	dev_err(&ts->dev,"firmware stays in host computing mode: %s",strerror(r));
+	if(r||!ts->downstream)return r;
+	for(unsigned attempt=0;attempt<BRL_MODE_ATTEMPTS;attempt++){
+		r=brl_send_cmd(ts,BRL_CMD_RAW_DATA,raw_off,sizeof(raw_off));
+		if(!r)r=brl_send_cmd(ts,BRL_CMD_COORD,coord_on,sizeof(coord_on));
+		if(!r)break;
+	}
+	if(r)ts->map=(brl_map){0};
 	return r;
 }
 
-static void brl_report(brl_ts*ts,unsigned count){
-	const uint8_t*touch=ts->event+BRL_HEADER_SIZE;
-	for(unsigned i=0;i<count;i++,touch+=BRL_TOUCH_SIZE){
-		unsigned type=touch[0]&0xfU,id=touch[0]>>4;
-		if(type==BRL_POINT_TYPE_STYLUS||type==BRL_POINT_TYPE_STYLUS_HOVER)continue;
-		if(id>=BRL_MAX_TOUCH)continue;
+static void brl_report(brl_ts*ts,const brl_frame*frame){
+	for(unsigned id=0;id<BRL_MAX_TOUCH;id++){
+		if(!(frame->mask&BIT(id)))continue;
 		input_mt_slot(&ts->input,id);
 		input_mt_report_slot_state(&ts->input,MT_TOOL_FINGER,true);
 		touchscreen_report_pos(&ts->input,&ts->prop,
-			MIN((uint32_t)brl_le16(touch+2),ts->prop.max_x),
-			MIN((uint32_t)brl_le16(touch+4),ts->prop.max_y),true);
-		input_report_abs(&ts->input,ABS_MT_TOUCH_MAJOR,MIN(brl_le16(touch+6),255));
+			frame->finger[id].x,frame->finger[id].y,true);
+		input_report_abs(&ts->input,ABS_MT_TOUCH_MAJOR,MIN(frame->finger[id].major,255));
 	}
 	input_mt_sync_frame(&ts->input);
 	input_sync(&ts->input);
+	ts->active=frame->mask!=0;
 }
 
-static void brl_touch(brl_ts*ts){
-	unsigned count=ts->event[2]&0xfU;
-	size_t length;
-	if(count>BRL_MAX_TOUCH){
-		dev_warn(&ts->dev,"invalid touch count %u",count);
-		return;
-	}
-	/* The first read held two contacts; fetch the rest with the checksum. */
-	if(count>2U){
-		size_t offset=BRL_HEADER_SIZE+2U*BRL_TOUCH_SIZE+BRL_CHECKSUM_SIZE;
-		if(brl_read(ts,ts->touch_data_addr+(uint32_t)offset,ts->event+offset,(count-2U)*BRL_TOUCH_SIZE))return;
-	}
-	length=count*BRL_TOUCH_SIZE+BRL_CHECKSUM_SIZE;
-	if(count&&!brl_checksum_valid(ts->event+BRL_HEADER_SIZE,length)){
-		dev_warn(&ts->dev,"touch data checksum error");
-		return;
-	}
-	brl_report(ts,count);
+static void brl_release_all(brl_ts*ts){
+	if(ts->active)brl_report(ts,&(brl_frame){0});
 }
 
+/* Snapshot all ten slots before ACK. Never publish a partial frame or
+ * acknowledge a reset through an address from the previous boot. */
 static int brl_process_event(brl_ts*ts){
 	static const uint8_t clear=0;
-	int r;
-	CHKRET(mutex_lock(&ts->lock));
-	if(!__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE)){
-		mutex_unlock(&ts->lock);
-		return 0;
+	uint8_t data[BRL_EVENT_SIZE];
+	brl_frame frame;
+	if(!ts->map.event)return brl_configure(ts);
+	int r=brl_read(ts,ts->map.event,data,sizeof(data));
+	if(r)return r;
+	brl_result result=brl_decode(data,sizeof(data),ts->prop.max_x,ts->prop.max_y,&frame);
+	if(result==BRL_IDLE)return EAGAIN;
+	if((r=brl_write(ts,ts->map.event,&clear,1)))return r;
+	if(result==BRL_INVALID)return EINVAL;
+	if(result==BRL_CONTACTS)brl_report(ts,&frame);
+	if(result==BRL_RESET&&ts->reset_gpio){
+		brl_release_all(ts);
+		ts->map=(brl_map){0};
+		brl_set_reset(ts,false);
+		usleep(2000);
+		brl_set_reset(ts,true);
+		msleep(BRL_RESET_DELAY_MS);
+		return brl_configure(ts);
 	}
-	r=brl_read(ts,ts->touch_data_addr,ts->event,BRL_HEADER_SIZE+2U*BRL_TOUCH_SIZE+BRL_CHECKSUM_SIZE);
-	if(r||!ts->event[0])goto out;
-	if(!brl_checksum_valid(ts->event,BRL_HEADER_SIZE)){
-		dev_warn(&ts->dev,"event header checksum error");
-		goto clear;
-	}
-	if(ts->event[0]&BRL_TOUCH_EVENT)brl_touch(ts);
-	if(ts->event[0]&BRL_REQUEST_EVENT){
-		if(ts->event[2]==BRL_REQUEST_CODE_RESET&&ts->reset_gpio){
-			dev_dbg(&ts->dev,"firmware requested a reset");
-			brl_set_reset(ts,false);
-			usleep(2000);
-			brl_set_reset(ts,true);
-			msleep(BRL_RESET_DELAY_MS);
-		}else dev_dbg(&ts->dev,"unsupported request %#x",ts->event[2]);
-	}
-clear:
-	r=brl_write(ts,ts->touch_data_addr,&clear,1);
-out:
-	mutex_unlock(&ts->lock);
-	return r;
+	return 0;
 }
 
 static bool brl_irq_handler(unsigned irq,void*argument){
 	brl_ts*ts=argument;
-	(void)irq;
-	if(!ts||__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE)||!__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return false;
-	if(__atomic_add_fetch(&ts->irq_events,1U,__ATOMIC_RELAXED)==1U)
-		dev_dbg(&ts->dev,"first interrupt on IRQ %u",ts->irq);
-	irq_disable(ts->irq);
+	if(__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))return false;
+	irq_disable(irq);
 	if(!__atomic_exchange_n(&ts->irq_pending,true,__ATOMIC_ACQ_REL))complete(&ts->irq_event);
 	return true;
 }
 
 static int brl_irq_worker(void*argument){
 	brl_ts*ts=argument;
-	for(;;){
-		int r;
-		do{
-			r=wait_for_completion_handoff(&ts->irq_event);
-		}while(r==EINTR);
+	unsigned errors=0;
+	while(!__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE)){
+		/* Recover a missed falling edge even when the controller keeps
+		 * INT asserted. Check more often during a gesture. */
+		int r=wait_for_completion_handoff_timeout(&ts->irq_event,ts->active?16:100);
 		if(__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))break;
-		if(r)continue;
-		if(!__atomic_exchange_n(&ts->irq_pending,false,__ATOMIC_ACQ_REL))continue;
-		if((r=brl_process_event(ts))!=0)dev_warn(&ts->dev,"event read failed: %s",strerror(r));
-		if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))
-			irq_enable(ts->irq);
+		if(r==EINTR)continue;
+		if(r&&r!=ETIMEDOUT)return r;
+		bool masked=__atomic_exchange_n(&ts->irq_pending,false,__ATOMIC_ACQ_REL);
+		r=brl_process_event(ts);
+		if(r==EAGAIN&&errors&&ts->active){
+			brl_release_all(ts);
+			errors=0;
+		}else if(r&&r!=ESHUTDOWN&&r!=EAGAIN){
+			if(!errors)dev_warn(&ts->dev,"event failed: %s",strerror(r));
+			if(++errors>=3)brl_release_all(ts);
+			msleep(5);
+		}else errors=0;
+		if(masked&&!__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
 	}
 	return 0;
-}
-
-static int brl_start(brl_ts*ts){
-	int r;
-	CHKRET(mutex_lock(&ts->lock));
-	r=brl_power_on(ts);
-	if(!r)r=brl_read_version(ts);
-	if(!r)r=brl_get_ic_info(ts);
-	/* Without the coordinate report the touchscreen would never send a touch. */
-	if(!r&&ts->downstream)r=brl_select_coordinates(ts);
-	if(!r)__atomic_store_n(&ts->running,true,__ATOMIC_RELEASE);
-	mutex_unlock(&ts->lock);
-	return r;
 }
 
 /* The vendor node gives the panel size scaled by its super-resolution factor. */
@@ -416,12 +303,16 @@ static int brl_get_resources(brl_ts*ts,irq_type*type){
 	if(!(ts->vddio=regulator_get(&ts->dev,ts->downstream?"vdd":"vddio")))return errno?:EPROBE_DEFER;
 	errno=0;
 	ts->reset_gpio=gpiod_get_optional(&ts->dev,ts->downstream?"goodix,reset":"reset",0);
-	if(!ts->reset_gpio&&errno!=ENODEV&&errno!=ENOENT)return errno;
+	if(!ts->reset_gpio&&errno&&errno!=ENODEV&&errno!=ENOENT)return errno;
 	errno=0;
 	/* Linux reset-gpios are active low (deasserted at 0); the vendor line is raw, high to run. */
 	ts->reset_run=ts->downstream;
 	if(ts->reset_gpio){
-		if((r=gpiod_request(ts->reset_gpio,"goodix-berlin-reset"))!=0)return r;
+		if((r=gpiod_request(ts->reset_gpio,"goodix-berlin-reset"))!=0){
+			gpiod_put(ts->reset_gpio);
+			ts->reset_gpio=NULL;
+			return r;
+		}
 		if((r=gpiod_direction_output(ts->reset_gpio,!ts->reset_run))!=0)return r;
 	}
 	if(!ts->downstream)return of_irq_get(&ts->spi->of_node,0,&ts->irq,type);
@@ -441,16 +332,15 @@ static int brl_get_resources(brl_ts*ts,irq_type*type){
 
 static int brl_cleanup(brl_ts*ts){
 	int r;
+	__atomic_store_n(&ts->stopping,true,__ATOMIC_RELEASE);
 	if(ts->irq_registered){
 		irq_disable(ts->irq);
 		r=irq_unregister_handler(ts->irq,brl_irq_handler,ts);
 		if(r&&r!=ENOENT)return r;
 		ts->irq_registered=false;
 	}
-	__atomic_store_n(&ts->running,false,__ATOMIC_RELEASE);
 	if(ts->irq_worker){
 		if(ts->worker_started){
-			__atomic_store_n(&ts->stopping,true,__ATOMIC_RELEASE);
 			complete_all(&ts->irq_event);
 			do r=task_join(ts->irq_worker,NULL);while(r==EINTR);
 			if(r)return r;
@@ -479,8 +369,6 @@ static int brl_cleanup(brl_ts*ts){
 		gpiod_put(ts->reset_gpio);
 		ts->reset_gpio=NULL;
 	}
-	free(ts->buf);
-	ts->buf=NULL;
 	return 0;
 }
 
@@ -490,6 +378,7 @@ static int brl_probe(spi_device*spi,const spi_device_id*id){
 	int r,cleanup;
 	(void)id;
 	if(unlikely(!spi||spi->data||!spi->controller||!spi->controller->dev))return EINVAL;
+	if(!spi->max_speed_hz||spi->max_speed_hz>15000000U)spi->max_speed_hz=15000000U;
 	spi->mode=SPI_MODE_0;
 	spi->bits_per_word=8;
 	if((r=spi_setup(spi))!=0)return r;
@@ -502,16 +391,11 @@ static int brl_probe(spi_device*spi,const spi_device_id*id){
 		.status=DEVICE_STARTED,
 	};
 	ts->downstream=of_is_compatible(&spi->of_node,"xiaomi,touch-spi");
-	mutex_init(&ts->lock,"goodix-berlin");
 	completion_init(&ts->irq_event,"goodix-berlin-irq");
-	if(!(ts->buf=malloc(BRL_XFER_MAX))){
-		r=ENOMEM;
-		goto fail;
-	}
 	/* The vendor binding muxes the touch pins from its own node. */
 	if(ts->downstream&&(r=pinctrl_select_state(&ts->dev,"pmx_ts_active"))!=0&&r!=ENOENT)goto fail;
 	if((r=brl_get_resources(ts,&type))!=0)goto fail;
-	if((r=brl_start(ts))!=0){
+	if((r=brl_power_on(ts))||(r=brl_configure(ts))){
 		dev_err(&ts->dev,"controller start failed: %s",strerror(r));
 		goto fail;
 	}

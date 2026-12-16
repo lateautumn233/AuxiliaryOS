@@ -21,7 +21,7 @@
 #define BRL_NAME        "Goodix Berlin Touchscreen"
 #define BRL_CMD         0x10174U
 #define BRL_TOUCH       0x10308U
-#define BRL_IC_LENGTH   87U
+#define BRL_IC_LENGTH   91U
 
 enum { PH_GPIO = 1, PH_AVDD, PH_VDD };
 
@@ -102,7 +102,7 @@ static void seal(uint8_t *data, size_t size)
 static void chip_reset(struct brl_chip *chip, unsigned int refuse)
 {
 	memset(chip, 0, sizeof(*chip));
-	memcpy(chip->version + 10, "GT9916\0\0", 8);
+	memcpy(chip->version + 10, "9916\0\0\0\0", 8);
 	chip->version[23] = 1;
 	seal(chip->version, sizeof(chip->version));
 	/* length, version, features and counts, five empty frequency tables, misc */
@@ -110,6 +110,8 @@ static void chip_reset(struct brl_chip *chip, unsigned int refuse)
 	chip->info[2] = 0x42;
 	put_le32(chip->info + 37, BRL_CMD);
 	put_le32(chip->info + 37 + 44, BRL_TOUCH);
+	put_le16(chip->info + 37 + 48, BRL_HEADER_SIZE);
+	put_le16(chip->info + 37 + 50, BRL_TOUCH_SIZE);
 	seal(chip->info, sizeof(chip->info));
 	chip->refuse_coord = refuse;
 }
