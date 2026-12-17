@@ -1073,7 +1073,10 @@ static bool smmu_warsaw_physical(device *consumer)
 
 	if (!warsaw_kdnet || !tree || fdt_node_check_compatible(tree, 0, "qcom,sun"))
 		return false;
-	return !strcmp(consumer->id, "ufshc@1d84000");
+	/* SPI3's GPI uses physical ring addresses in Windows. After
+	 * gpi_handoff_stop, no channel can use the former DMA tables. */
+	return !strcmp(consumer->id, "ufshc@1d84000") ||
+	       !strcmp(consumer->id, "qcom,gpi-dma@a00000");
 }
 
 static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
