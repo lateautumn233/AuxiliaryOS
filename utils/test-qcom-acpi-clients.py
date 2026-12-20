@@ -1364,9 +1364,31 @@ def wcn_problems(qpmx, pppm, pprr, rails):
     return problems
 
 
-def wcn_check(source, directory, dtb, rails=None, golden=None, expected=None, resources=None):
+def wcn_bpmx_problems(bpmx, stnd, rails):
+    if not bpmx:
+        return ["no BPMX"]
+    if "XMPB" not in (stnd or ()):
+        return [f"STND is {stnd!r}, missing XMPB"]
+    expected_on = [["PMICVREGVOTE", [f"PPP_RESOURCE_ID_{name}", kind, microvolt, 1, 7, 0]]
+                   for _, name, kind, microvolt in rails] + [
+        ["PMICVREGVOTE", ["PPP_RESOURCE_ID_CXO_BUFFERS_RFCLK1_A", 6, 1]],
+    ]
+    entry = bpmx[0]
+    problems = []
+    if entry[1] != r"\\_SB.BTH0":
+        problems.append(f"BPMX path is {entry[1]!r}, expected {r'\\_SB.BTH0'!r}")
+    if entry[3][2:] != expected_on:
+        problems.append(f"BPMX D0 is {entry[3][2:]!r}, expected {expected_on!r}")
+    if entry[4] != ["DSTATE", 3]:
+        problems.append(f"BPMX D3 is {entry[4]!r}, expected ['DSTATE', 3]")
+    return problems
+
+
+def wcn_check(source, directory, dtb, rails=None, bpmx_rails=None, golden=None, expected=None, resources=None):
     log, dsl = generate(source, directory, dtb)
     paths = [f"\\_SB.PEP0.{name}" for name in ("QPMX", "PPPM", "PPRR")]
+    if bpmx_rails is not None:
+        paths += [r"\_SB.PEP0.BPMX", r"\_SB.PEP0.STND"]
     named = [f"\\_SB.{name}" for name in expected or ()]
     output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(f"evaluate {path}" for path in paths + named),
                                       "DSDT.aml"], cwd=directory, text=True, stderr=subprocess.STDOUT)
@@ -1380,7 +1402,10 @@ def wcn_check(source, directory, dtb, rails=None, golden=None, expected=None, re
         problems += [f"{device} has no resource matching {pattern!r}" for pattern in patterns
                      if not re.search(pattern, block)]
     if rails is not None:
-        problems += wcn_problems(*(evaluate_tree(output, path) for path in paths), rails)
+        problems += wcn_problems(*(evaluate_tree(output, path) for path in paths[:3]), rails)
+    if bpmx_rails is not None:
+        problems += wcn_bpmx_problems(evaluate_tree(output, r"\_SB.PEP0.BPMX"),
+                                      evaluate_tree(output, r"\_SB.PEP0.STND"), bpmx_rails)
     if golden is not None:
         digests = method_digests((directory / "DSDT.aml").read_bytes())
         (directory / "methods.digest").write_text("".join(f"{name} {digests.get(name)}\n" for name in PEP_METHODS))
@@ -1396,7 +1421,7 @@ def wcn_check(source, directory, dtb, rails=None, golden=None, expected=None, re
 def wcn(source, output):
     """QPMX powers the WCN from the vendor WLAN node, and the WCN7860's tables stay as they were."""
     cases = Cases(source, output, WCN_KIWI)
-    cases.add("wcn7850-qpmx", None, rails=KIWI_RAILS)
+    cases.add("wcn7850-qpmx", None, rails=KIWI_RAILS, bpmx_rails=KIWI_RAILS)
     cases.add("wcn7850-bluetooth", None, expected={"BTH0._HID": "QCOMF18C"},
               resources={"BTH0": (r'UartSerialBusV2 \(0x0001C200,(?s:.*?)"\\\\_SB_\.UR15"',
                                   r'GpioIo \((?s:.*?)"\\\\_SB\.PM01",(?s:.*?)0x0010\s*\}',

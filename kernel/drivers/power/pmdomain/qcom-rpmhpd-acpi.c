@@ -35,7 +35,7 @@
 #define PEP_VREG_MODE_HPM 7
 #define PEP_DT_VREG_MODE_RET 0
 #define PEP_DT_VREG_MODE_LPM 1
-#define PEP_BOARD_MAX_SUPPLIES 6
+#define PEP_BOARD_MAX_SUPPLIES 7
 #define PEP_RPMH_CLOCKS "rpmh-clk"
 #define PEP_DT_RF_CLK1 6
 #define PEP_DT_RF_CLK3_A 11
@@ -98,6 +98,7 @@ typedef struct pep_board_device{
 	const char*stnd;
 	const char*const*supplies;
 	size_t supply_count;
+	bool keep_on_d3;
 }pep_board_device;
 
 static const char*const pep_nanosic_supplies[]={"dvdd-supply","vdd-supply"};
@@ -191,11 +192,13 @@ static const struct{
 };
 
 static const pep_board_device pep_board_devices[]={
-	{"nanosic,803",DSDT_NANOSIC_PATH,"KPMX","XMPK",pep_nanosic_supplies,ARRAY_SIZE(pep_nanosic_supplies)},
-	{"novatek,nt36532",DSDT_NOVATEK_PATH,"TPMX","XMPT",pep_novatek_supplies,ARRAY_SIZE(pep_novatek_supplies)},
-	{"xiaomi,xiaomi-fp",DSDT_FINGERPRINT_PATH,"FPMX","XMPF",pep_fingerprint_supplies,ARRAY_SIZE(pep_fingerprint_supplies)},
-	{"qcom,wcn7860-pmu",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies)},
-	{"qcom,wcn7850-pmu",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies)},
+	{"nanosic,803",DSDT_NANOSIC_PATH,"KPMX","XMPK",pep_nanosic_supplies,ARRAY_SIZE(pep_nanosic_supplies),false},
+	{"novatek,nt36532",DSDT_NOVATEK_PATH,"TPMX","XMPT",pep_novatek_supplies,ARRAY_SIZE(pep_novatek_supplies),false},
+	{"xiaomi,xiaomi-fp",DSDT_FINGERPRINT_PATH,"FPMX","XMPF",pep_fingerprint_supplies,ARRAY_SIZE(pep_fingerprint_supplies),false},
+	{"qcom,wcn7860-pmu",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies),false},
+	/* Kiwi shares its seven PEP-nameable rails and RFCLK1 with QPMX; keep D3 empty so BTH0 never drops WLAN. */
+	{"qcom,cnss-kiwi",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn7850_supplies,ARRAY_SIZE(pep_wcn7850_supplies),true},
+	{"qcom,wcn7850-pmu",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies),false},
 };
 
 static char pep_upper(char pmic){
@@ -610,11 +613,13 @@ static bool pep_add_board_device(aml_bytes*device,const void*fdt,const pep_board
 	if(clock){
 		pep_add_clock_vote(&on,clock,true);
 		on_count++;
-		pep_add_clock_vote(&off,clock,false);
-		off_count++;
+		if(!board->keep_on_d3){
+			pep_add_clock_vote(&off,clock,false);
+			off_count++;
+		}
 	}
 	/* Off in reverse; a rail another consumer shares stays on in D3. */
-	for(size_t i=board->supply_count;i>0;i--){
+	if(!board->keep_on_d3)for(size_t i=board->supply_count;i>0;i--){
 		if(fdt_getprop(fdt,supplies[i-1],"regulator-always-on",NULL))continue;
 		if(pep_supply_shared(fdt,supplies[i-1],node,NULL,0)){
 			acpi_dt_info(
@@ -1105,11 +1110,19 @@ static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
 static void pep_add_standard_resources(aml_bytes*device,acpi_dt_context*context){
 	const void*fdt=context->fdt;
 	aml_bytes names,empty;
-	size_t count=1;
+	const char*emitted[ARRAY_SIZE(pep_board_devices)];
+	size_t count=1,emitted_count=0;
 	aml_bytes_init(&names);
 	aml_gen_string(&names,PEP_OEM_RESOURCE_LIST);
 	for(size_t i=0;i<ARRAY_SIZE(pep_board_devices);i++){
-		if(!pep_add_board_device(device,fdt,&pep_board_devices[i]))continue;
+		bool duplicate=false;
+		for(size_t j=0;j<emitted_count;j++)
+			if(!strcmp(emitted[j],pep_board_devices[i].method)){
+				duplicate=true;
+				break;
+			}
+		if(duplicate||!pep_add_board_device(device,fdt,&pep_board_devices[i]))continue;
+		emitted[emitted_count++]=pep_board_devices[i].method;
 		aml_gen_string(&names,pep_board_devices[i].stnd);
 		count++;
 	}
