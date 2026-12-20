@@ -17,3 +17,4 @@ libc/ctype/wcasemap.c rulebases case mapping rules, as musl has them
 libc/ctype/wcasemap.c exceptions case mapping exceptions, as musl has them
 libc/ctype/wcwidth.c table Unicode zero width bitmap, as musl has it
 libc/ctype/wcwidth.c wtable Unicode double width bitmap, as musl has it
+kernel/drivers/base/acpi/dt/warsaw-vis.h device AML of the Warsaw VIS0 bypass monitor, fork-local until it moves to a machine description

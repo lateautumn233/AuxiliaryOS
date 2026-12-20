@@ -160,6 +160,7 @@ int acpi_dt_schedule_resource(acpi_dt_context*context,const acpi_dt_resource*res
 	return 0;
 }
 
+#include "warsaw-vis.h"
 void acpi_dt_run_drivers(acpi_dt_context*context){
 	const driver_acpi_ops**ops;
 	acpi_dt_owner*owners;
@@ -220,6 +221,7 @@ void acpi_dt_run_drivers(acpi_dt_context*context){
 	acpi_mem_free(owners);
 	context->owners=NULL;
 	context->owner_count=0;
+	warsaw_vis(context);
 	if(context->system_init.size)aml_gen_method(&context->devices,"_INI",0,false,&context->system_init);
 }
 
