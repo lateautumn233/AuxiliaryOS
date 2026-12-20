@@ -55,7 +55,7 @@ static efi_status allocate_scratch(efi_display_state*state,efi_display_device*de
  */
 static efi_status allocate_native(efi_display_state*state,efi_display_device*device,efi_memory_type type,size_t size){
 	/* Scanout engines often fetch through 32-bit addresses only. */
-	uint64_t limit=UINT32_MAX;
+	uint64_t limit=0xfbffffffU;
 	for(unsigned attempt=0;;attempt++){
 		efi_status status=efi_domain_allocate_region_below(state->domain,type,size,VM_READ|VM_WRITE,limit,&device->region);
 		if(status!=EFI_SUCCESS&&!attempt)return status;
