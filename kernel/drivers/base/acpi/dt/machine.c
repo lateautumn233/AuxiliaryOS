@@ -97,6 +97,11 @@ int acpi_dt_described_section(const void*fdt,int node,const char*path,const void
 	return -FDT_ERR_NOTFOUND;
 }
 
+bool acpi_dt_describes(const void*fdt,const char*path){
+	struct machine_description_selection selection;
+	return machine_select(fdt,&selection)&&fdt_path_offset(selection.blob,path)>=0;
+}
+
 int acpi_dt_described_number(const void*blob,int node,const char*property,uint32_t*value){
 	int length;
 	const uint32_t*cell=fdt_getprop(blob,node,property,&length);

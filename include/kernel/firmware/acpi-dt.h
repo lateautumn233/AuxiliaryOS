@@ -97,6 +97,8 @@ extern bool acpi_dt_described_serdev(const void*fdt,const char*compatible,acpi_d
 extern int acpi_dt_described_reference(const void*fdt,const acpi_dt_described_child*child,const char*property);
 /* The section at @path of the machine description, in @blob, if its compatible list names the live @node; negative if not. */
 extern int acpi_dt_described_section(const void*fdt,int node,const char*path,const void**blob);
+/* Whether the selected machine description has a section at path, for any controller. */
+extern bool acpi_dt_describes(const void*fdt,const char*path);
 /* Tests use their own packed descriptions; NULL goes back to the embedded ones. */
 typedef struct acpi_dt_machine_pack{
 	const void*data;

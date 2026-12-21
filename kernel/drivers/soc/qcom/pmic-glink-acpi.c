@@ -34,6 +34,12 @@
  */
 #define MCA_MODE_PROPERTY "qcom,mca-mode"
 #define MCA_MODE_BUCK_ONLY "buck-only"
+#define MCA_PD_LAYOUT_PROPERTY "qcom,mca-pd-layout"
+#define MCA_PD_LAYOUT_21014 "pd-21014"
+#define MCA_FIXED_PD_MV_PROPERTY "qcom,mca-fixed-pd-mv"
+#define MCA_FIXED_PD_MA_PROPERTY "qcom,mca-fixed-pd-ma"
+#define MCA_SC8585_FIXED_PD_MV 5000U
+#define MCA_SC8585_FIXED_PD_MA 1600U
 static const char*const mca_supported_pumps[]={"southchip,sc8541"};
 static const char*const mca_other_pumps[]={"sc8585_master","southchip,sc8585"};
 #define MCA_MAX_GAUGES 2
@@ -514,11 +520,12 @@ static void pmic_glink_add_gauges(aml_bytes*scope,acpi_dt_context*context){
 	}
 }
 
-/* *buck_only: no supported pump went into the resources. */
+/* *buck_only: no supported pump went into the resources. *sc8585_pd: Warsaw SC8585 PD layout/caps. */
 static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*context,const char**dependencies,size_t*count,
-	bool*buck_only){
+	bool*buck_only,bool*sc8585_pd){
 	int gauges[MCA_MAX_GAUGES],pump;
 	*buck_only=false;
+	*sc8585_pd=false;
 	if(!pmic_glink_find_gauges(context,gauges,&pump))return false;
 	if(pump>=0&&!pmic_glink_add_i2c_device(resources,context,pump,dependencies,count)){
 		acpi_dt_warn("%s is not on a published bus",fdt_get_name(context->fdt,pump,NULL));
@@ -527,23 +534,52 @@ static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*con
 	if(pump<0){
 		int other=mca_find_pump(context,mca_other_pumps,ARRAY_SIZE(mca_other_pumps));
 		*buck_only=true;
+		*sc8585_pd=other>=0;
 		acpi_dt_info("%s: charge pump %s not supported, %s",PMGK_DEVICE_NAME,
 			other>=0?fdt_get_name(context->fdt,other,NULL):"absent or",MCA_MODE_BUCK_ONLY);
 	}
 	return true;
 }
 
-/* _DSD { Device Properties UUID, { { "qcom,mca-mode", "buck-only" } } }, and what is known about the supply. */
-static void pmic_glink_add_buck_only(aml_bytes*device,const void*fdt,int node){
-	aml_bytes properties,pair;
+static void pmic_glink_append_str_prop(aml_bytes*properties,size_t*count,const char*key,const char*value){
+	aml_bytes pair;
 	aml_bytes_init(&pair);
-	aml_gen_string(&pair,MCA_MODE_PROPERTY);
-	aml_gen_string(&pair,MCA_MODE_BUCK_ONLY);
-	aml_bytes_init(&properties);
-	aml_gen_package(&properties,2,&pair);
-	dsdt_add_properties(device,&properties,1+pmic_glink_mca_fixed_pd_properties(&properties,fdt,node));
-	aml_bytes_free(&properties);
+	aml_gen_string(&pair,key);
+	aml_gen_string(&pair,value);
+	aml_gen_package(properties,2,&pair);
 	aml_bytes_free(&pair);
+	(*count)++;
+}
+
+static void pmic_glink_append_int_prop(aml_bytes*properties,size_t*count,const char*key,uint64_t value){
+	aml_bytes pair;
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,key);
+	aml_gen_integer(&pair,value);
+	aml_gen_package(properties,2,&pair);
+	aml_bytes_free(&pair);
+	(*count)++;
+}
+
+/*
+ * _DSD: buck-only marker and the described fixed PD supply. When the machine
+ * description has no pmic-glink section, Warsaw SC8585 still declares the
+ * pd-21014 layout and Phase 1 5V/1.6A caps.
+ */
+static void pmic_glink_add_buck_only(aml_bytes*device,const void*fdt,int node,bool sc8585_pd){
+	aml_bytes properties;
+	size_t count=0,described;
+	aml_bytes_init(&properties);
+	pmic_glink_append_str_prop(&properties,&count,MCA_MODE_PROPERTY,MCA_MODE_BUCK_ONLY);
+	described=pmic_glink_mca_fixed_pd_properties(&properties,fdt,node);
+	count+=described;
+	if(!described&&sc8585_pd&&!acpi_dt_describes(fdt,"/pmic-glink")){
+		pmic_glink_append_str_prop(&properties,&count,MCA_PD_LAYOUT_PROPERTY,MCA_PD_LAYOUT_21014);
+		pmic_glink_append_int_prop(&properties,&count,MCA_FIXED_PD_MV_PROPERTY,MCA_SC8585_FIXED_PD_MV);
+		pmic_glink_append_int_prop(&properties,&count,MCA_FIXED_PD_MA_PROPERTY,MCA_SC8585_FIXED_PD_MA);
+	}
+	dsdt_add_properties(device,&properties,count);
+	aml_bytes_free(&properties);
 }
 
 /* What the driver needs before it lets the pump charge above 5 V. */
@@ -749,7 +785,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	const char*dependencies[PMGK_MAX_DEPS];
 	size_t count;
 	uint64_t mailbox=0;
-	bool gauges=false,buck_only=false,ucsi=false,altmode=false;
+	bool gauges=false,buck_only=false,sc8585_pd=false,ucsi=false,altmode=false;
 	int node=pmic_glink_node;
 	if(node<0)return;
 	ucsi=pmic_glink_has_child(context->fdt,node,UCSI_GLINK_COMPATIBLE);
@@ -757,7 +793,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	for(count=0;count<ARRAY_SIZE(pmgk_dependencies);count++)dependencies[count]=pmgk_dependencies[count];
 	aml_bytes_init(&resources);
 	if(acpi_dt_is_compatible(context->fdt,node,MCA_COMPATIBLE)){
-		gauges=pmic_glink_add_mca_resources(&resources,context,dependencies,&count,&buck_only);
+		gauges=pmic_glink_add_mca_resources(&resources,context,dependencies,&count,&buck_only,&sc8585_pd);
 		if(!gauges)acpi_dt_warn("%s has no published fuel gauge; charging stays with firmware",fdt_get_name(context->fdt,node,NULL));
 	}
 	aml_bytes_init(&device);
@@ -769,7 +805,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	dsdt_add_dependencies(&device,dependencies,count);
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
-	if(gauges&&buck_only)pmic_glink_add_buck_only(&device,context->fdt,node);
+	if(gauges&&buck_only)pmic_glink_add_buck_only(&device,context->fdt,node,sc8585_pd);
 	else if(gauges)pmic_glink_add_charge_policy(&device,context->fdt);
 	pmic_glink_add_ports(&device);
 	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);

@@ -695,11 +695,14 @@ static int pmic_glink_acpi_selftest(void){
 	aml_bytes_free(&scope);
 	built=generate("xiaomi,mca-pmic-glink","sc8585_master",&scope);
 	check(built&&has(&scope,"PMGK")&&!pump_i2c(&scope)&&has(&scope,"qcom,mca-mode")&&has(&scope,"buck-only")&&
+		has(&scope,"qcom,mca-pd-layout")&&has(&scope,"pd-21014")&&
+		has(&scope,"qcom,mca-fixed-pd-mv")&&has(&scope,"qcom,mca-fixed-pd-ma")&&
 		contains(&scope,dsd_uuid,sizeof(dsd_uuid))&&has(&scope,"CLFN0007"),
-		"an MCA board with another pump gets no pump I2C, the buck-only marker, and its gauge");
+		"an MCA board with SC8585 gets no pump I2C, buck-only plus pd-21014 5V/1.6A caps, and its gauge");
 	aml_bytes_free(&scope);
 	built=generate("xiaomi,mca-pmic-glink",NULL,&scope);
-	check(built&&!pump_i2c(&scope)&&has(&scope,"buck-only"),"an MCA board without a pump is buck-only too");
+	check(built&&!pump_i2c(&scope)&&has(&scope,"buck-only")&&!has(&scope,"pd-21014"),
+		"an MCA board without a pump is buck-only without pd-21014 caps");
 	aml_bytes_free(&scope);
 	built=generate("qcom,pmic-glink","southchip,sc8541",&scope);
 	check(built&&has(&scope,"PMGK")&&!pump_i2c(&scope)&&!has(&scope,"qcom,mca-mode")&&!has(&scope,"CLFN0007"),
