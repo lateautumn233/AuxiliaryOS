@@ -58,6 +58,8 @@ static const char*const mca_other_pumps[]={"sc8585_master","southchip,sc8585"};
 #define ALTMODE_ACK_METHOD "PACK"
 #define ALTMODE_CHANGED 0x80
 #define GAUGE_HID "CLFN0007"
+/* Reserved (node not emitted yet) for standalone SC8585 master; CLFN000B/000C are used on mainline. */
+/* #define SC8585_MASTER_HID "CLFN000D" */
 #define GAUGE_DEVICE_PREFIX "BAT"
 #define GAUGE_STA 0x1f
 
