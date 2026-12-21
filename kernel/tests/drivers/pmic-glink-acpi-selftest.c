@@ -47,11 +47,12 @@ static bool pump_i2c(const aml_bytes*aml){
 	return contains(aml,pump,sizeof(pump));
 }
 
-static int build(void*tree,size_t size,const char*glink,const char*pump){
+static int build(void*tree,size_t size,const char*glink,const char*pump,const char*profile){
 	int root,bus,node;
 	if(fdt_create_empty_tree(tree,size))return -1;
 	root=0;
-	if((node=fdt_add_subnode(tree,root,"pmic-glink"))<0||fdt_setprop_string(tree,node,"compatible",glink))return -1;
+	if((node=fdt_add_subnode(tree,root,"pmic-glink"))<0||fdt_setprop_string(tree,node,"compatible",glink)||
+		(profile&&fdt_setprop_string(tree,node,"qcom,mca-cell-profile",profile)))return -1;
 	if((bus=fdt_add_subnode(tree,root,"i2c0"))<0)return -1;
 	if((node=fdt_add_subnode(tree,bus,"gauge@55"))<0||fdt_setprop_string(tree,node,"compatible","ti,bq27z561")||
 		fdt_setprop_u32(tree,node,"reg",0x55))return -1;
@@ -76,10 +77,10 @@ static bool publish(const void*tree,aml_bytes*scope){
 	return scope->size>0;
 }
 
-static bool generate(const char*glink,const char*pump,aml_bytes*scope){
+static bool generate(const char*glink,const char*pump,const char*profile,aml_bytes*scope){
 	static uint64_t storage[256];
 	aml_bytes_init(scope);
-	return !build(storage,sizeof(storage),glink,pump)&&publish(storage,scope);
+	return !build(storage,sizeof(storage),glink,pump,profile)&&publish(storage,scope);
 }
 
 /*
@@ -226,7 +227,7 @@ static bool generate_charging(const charge_case*c,aml_bytes*scope){
 	static uint64_t tree[768],descriptions[2][384];
 	static battery_description_pack pack;
 	aml_bytes_init(scope);
-	if(build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump)||!add_charging(tree,c)||
+	if(build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump,NULL)||!add_charging(tree,c)||
 		!describe(descriptions[0],sizeof(descriptions[0]),c)||!describe(descriptions[1],sizeof(descriptions[1]),c))return false;
 	pack=(battery_description_pack){descriptions,c->two_cells?sizeof(descriptions):sizeof(descriptions[0])};
 	battery_description_set_pack(&pack);
@@ -265,7 +266,7 @@ static bool generate_cell(const charge_case*c,const char*model,aml_bytes*scope){
 	static uint64_t tree[1024];
 	const void*battery=embedded_battery(model);
 	aml_bytes_init(scope);
-	return battery&&!build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump)&&add_charging(tree,c)&&
+	return battery&&!build(tree,sizeof(tree),"xiaomi,mca-pmic-glink",c->pump,NULL)&&add_charging(tree,c)&&
 		copy_table(tree,"/jeita",battery,"match-buckchg-jeita")&&copy_table(tree,"/quick",battery,"match-quick-charger")&&
 		publish(tree,scope);
 }
@@ -689,22 +690,27 @@ static int pmic_glink_acpi_selftest(void){
 	passed=failed=0;
 	check_charging();
 	check_supply();
-	bool built=generate("xiaomi,mca-pmic-glink","southchip,sc8541",&scope);
+	bool built=generate("xiaomi,mca-pmic-glink","southchip,sc8541",NULL,&scope);
 	check(built&&has(&scope,"PMGK")&&pump_i2c(&scope)&&!has(&scope,"qcom,mca-mode"),
 		"an MCA board with an SC8541 hands the pump I2C to PMGK and no marker");
 	aml_bytes_free(&scope);
-	built=generate("xiaomi,mca-pmic-glink","sc8585_master",&scope);
+	built=generate("xiaomi,mca-pmic-glink","sc8585_master","atl-buck-v1",&scope);
 	check(built&&has(&scope,"PMGK")&&!pump_i2c(&scope)&&has(&scope,"qcom,mca-mode")&&has(&scope,"buck-only")&&
 		has(&scope,"qcom,mca-pd-layout")&&has(&scope,"pd-21014")&&
 		has(&scope,"qcom,mca-fixed-pd-mv")&&has(&scope,"qcom,mca-fixed-pd-ma")&&
+		has(&scope,"qcom,mca-cell-profile")&&has(&scope,"atl-buck-v1")&&
 		contains(&scope,dsd_uuid,sizeof(dsd_uuid))&&has(&scope,"CLFN0007"),
-		"an MCA board with SC8585 gets no pump I2C, buck-only plus pd-21014 5V/1.6A caps, and its gauge");
+		"an ATL test MCA board with SC8585 gets the profile, no pump I2C, existing caps, and its gauge");
 	aml_bytes_free(&scope);
-	built=generate("xiaomi,mca-pmic-glink",NULL,&scope);
+	built=generate("xiaomi,mca-pmic-glink",NULL,NULL,&scope);
 	check(built&&!pump_i2c(&scope)&&has(&scope,"buck-only")&&!has(&scope,"pd-21014"),
 		"an MCA board without a pump is buck-only without pd-21014 caps");
 	aml_bytes_free(&scope);
-	built=generate("qcom,pmic-glink","southchip,sc8541",&scope);
+	built=generate("xiaomi,mca-pmic-glink","sc8585_master",NULL,&scope);
+	check(built&&!pump_i2c(&scope)&&has(&scope,"qcom,mca-mode")&&!has(&scope,"qcom,mca-cell-profile"),
+		"the default MCA tree omits the ATL profile");
+	aml_bytes_free(&scope);
+	built=generate("qcom,pmic-glink","southchip,sc8541",NULL,&scope);
 	check(built&&has(&scope,"PMGK")&&!pump_i2c(&scope)&&!has(&scope,"qcom,mca-mode")&&!has(&scope,"CLFN0007"),
 		"a non-MCA PMIC GLINK gets neither pump I2C nor the marker");
 	aml_bytes_free(&scope);

@@ -38,6 +38,8 @@
 #define MCA_PD_LAYOUT_21014 "pd-21014"
 #define MCA_FIXED_PD_MV_PROPERTY "qcom,mca-fixed-pd-mv"
 #define MCA_FIXED_PD_MA_PROPERTY "qcom,mca-fixed-pd-ma"
+#define MCA_CELL_PROFILE_PROPERTY "qcom,mca-cell-profile"
+#define MCA_CELL_PROFILE_ATL_BUCK_V1 "atl-buck-v1"
 #define MCA_SC8585_FIXED_PD_MV 5000U
 #define MCA_SC8585_FIXED_PD_MA 1600U
 static const char*const mca_supported_pumps[]={"southchip,sc8541"};
@@ -563,22 +565,44 @@ static void pmic_glink_append_int_prop(aml_bytes*properties,size_t*count,const c
 	(*count)++;
 }
 
+/* A separate test tree opts in after its cell and active Android table are verified. */
+static const char*pmic_glink_cell_profile(acpi_dt_context*context,int node){
+	int length,gauges[MCA_MAX_GAUGES],pump;
+	uint64_t address;
+	const char*profile=acpi_dt_getprop(context->fdt,node,MCA_CELL_PROFILE_PROPERTY,&length);
+	if(!profile)return NULL;
+	if(length!=sizeof(MCA_CELL_PROFILE_ATL_BUCK_V1)||
+		memcmp(profile,MCA_CELL_PROFILE_ATL_BUCK_V1,sizeof(MCA_CELL_PROFILE_ATL_BUCK_V1))){
+		acpi_dt_warn("%s: unsupported cell profile",PMGK_DEVICE_NAME);
+		return NULL;
+	}
+	if(pmic_glink_find_gauges(context,gauges,&pump)!=1||
+		!acpi_namespace_lookup(&context->namespace,acpi_dt_parent(context->fdt,gauges[0]))||
+		acpi_dt_get_integer(context->fdt,gauges[0],"reg",&address)||address!=0x55){
+		acpi_dt_warn("%s: cell profile requires one published BQ27Z561 at 0x55",PMGK_DEVICE_NAME);
+		return NULL;
+	}
+	return MCA_CELL_PROFILE_ATL_BUCK_V1;
+}
+
 /*
  * _DSD: buck-only marker and the described fixed PD supply. When the machine
  * description has no pmic-glink section, Warsaw SC8585 still declares the
- * pd-21014 layout and Phase 1 5V/1.6A caps.
+ * pd-21014 layout and Phase 1 5V/1.6A caps, and an opted-in cell profile.
  */
-static void pmic_glink_add_buck_only(aml_bytes*device,const void*fdt,int node,bool sc8585_pd){
+static void pmic_glink_add_buck_only(aml_bytes*device,acpi_dt_context*context,int node,bool sc8585_pd){
 	aml_bytes properties;
 	size_t count=0,described;
 	aml_bytes_init(&properties);
 	pmic_glink_append_str_prop(&properties,&count,MCA_MODE_PROPERTY,MCA_MODE_BUCK_ONLY);
-	described=pmic_glink_mca_fixed_pd_properties(&properties,fdt,node);
+	described=pmic_glink_mca_fixed_pd_properties(&properties,context->fdt,node);
 	count+=described;
-	if(!described&&sc8585_pd&&!acpi_dt_describes(fdt,"/pmic-glink")){
+	if(!described&&sc8585_pd&&!acpi_dt_describes(context->fdt,"/pmic-glink")){
 		pmic_glink_append_str_prop(&properties,&count,MCA_PD_LAYOUT_PROPERTY,MCA_PD_LAYOUT_21014);
 		pmic_glink_append_int_prop(&properties,&count,MCA_FIXED_PD_MV_PROPERTY,MCA_SC8585_FIXED_PD_MV);
 		pmic_glink_append_int_prop(&properties,&count,MCA_FIXED_PD_MA_PROPERTY,MCA_SC8585_FIXED_PD_MA);
+		const char*profile=pmic_glink_cell_profile(context,node);
+		if(profile)pmic_glink_append_str_prop(&properties,&count,MCA_CELL_PROFILE_PROPERTY,profile);
 	}
 	dsdt_add_properties(device,&properties,count);
 	aml_bytes_free(&properties);
@@ -807,7 +831,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	dsdt_add_dependencies(&device,dependencies,count);
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
-	if(gauges&&buck_only)pmic_glink_add_buck_only(&device,context->fdt,node,sc8585_pd);
+	if(gauges&&buck_only)pmic_glink_add_buck_only(&device,context,node,sc8585_pd);
 	else if(gauges)pmic_glink_add_charge_policy(&device,context->fdt);
 	pmic_glink_add_ports(&device);
 	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);
