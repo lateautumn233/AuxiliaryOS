@@ -358,7 +358,8 @@ static int dm_create_disk(const char*name,const char*uuid,dm_target*targets,size
 	dm->queue.crypto_passthrough=true;
 	(void)snprintf(dm->disk.name,sizeof(dm->disk.name),"dm-%u",index);
 	strlcpy(dm->disk.part_label,name,sizeof(dm->disk.part_label));
-	dm->disk.dev=makedev(DM_MAJOR,index);
+	/* Reserve the legacy partition minors even when the initial scan is disabled. */
+	dm->disk.dev=makedev(DM_MAJOR,index*(BLOCK_LEGACY_PARTITIONS+1U));
 	dm->disk.capacity=capacity;
 	dm->disk.logical_block_size=block;
 	dm->disk.physical_block_size=block;

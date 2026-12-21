@@ -5,8 +5,10 @@
 #include<kernel/fs/tmpfs.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/device-mapper.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 #include"../fs/fat-selftest/fat-selftest-private.h"
 #undef TAG
 #define TAG "block-rescan-test"
@@ -140,6 +142,38 @@ static bool mounts_wait_for_rescan(gendisk*disk,gendisk*part,file*folder,bool*mo
 		if(!workers[i]||task_join(workers[i],NULL)||mounts[i].result)ok=false;
 	*mounted=workers[0]&&!mounts[0].result;
 	if(mounts[1].root)file_unref(mounts[1].root);
+	return ok;
+}
+
+static bool mapped_partition_minors_test(void){
+	gendisk *source=NULL,*first=NULL,*second=NULL,*backing;
+	file *whole=NULL,*partition=NULL;
+	dm_target target;
+	char path[FILE_NAME_MAX+6];
+	size_t bytes;
+	bool ok=false;
+	if(ramdisk_create("rescan-dm",makedev(245,208),64U*BLOCK_SECTOR_SIZE,&source)||
+	   write_table(source,0))goto out;
+	if(!(backing=blk_disk_get(source)))goto out;
+	if(dm_target_linear(&target,0,source->capacity,backing,0)){
+		blk_disk_put(backing);
+		goto out;
+	}
+	if(dm_create_flags("rescan-parts",NULL,&target,1,true,true,&first)||!first->partitions[0])goto out;
+	dm_target_zero(&target,0,64);
+	if(dm_create_flags("rescan-next",NULL,&target,1,true,false,&second))goto out;
+	snprintf(path,sizeof(path),"/dev/%s",second->name);
+	if(file_open(NULL,&whole,path,FILE_READ))goto out;
+	snprintf(path,sizeof(path),"/dev/%s",first->partitions[0]->name);
+	if(file_open(NULL,&partition,path,FILE_READ))goto out;
+	ok=blk_file_disk(whole)==second&&blk_file_disk(partition)==first->partitions[0]&&
+	   !file_get_size(whole,&bytes)&&bytes==64U*BLOCK_SECTOR_SIZE;
+out:
+	if(partition)file_unref(partition);
+	if(whole)file_unref(whole);
+	if(second&&dm_remove(second))ok=false;
+	if(first&&dm_remove(first))ok=false;
+	if(source&&del_disk(source))ok=false;
 	return ok;
 }
 
@@ -375,6 +409,7 @@ static int block_rescan_selftest(void){
 	}
 	CHECK(!write_table(disk,5)&&!blk_rescan_partitions(disk)&&!disk->partitions[0],
 		"remove the final partition when the GPT is empty");
+	CHECK(mapped_partition_minors_test(),"adjacent mapped disks and their partitions bind to distinct block devices");
 	CHECK(mounted_partition_test(),"mount during a rescan, then reject shrinking an actually mounted FAT partition without changing its node");
 out:
 	if(first)blk_disk_put(first);
