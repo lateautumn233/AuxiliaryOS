@@ -138,6 +138,14 @@ extern void aux_m3_app_bar_remove_focus(lv_obj_t*object);
 extern lv_obj_t*aux_m3_page(lv_obj_t*parent);
 
 /*
+ * Keep a full-output surface's content off the panel's cutouts and rounded
+ * corners: adds the output's safe-area insets to obj's padding. Does nothing
+ * when the output reports no safe area or the window does not cover it.
+ * Call it once per build, after obj's own padding is set.
+ */
+extern void aux_m3_safe_area_pad(lv_obj_t*obj);
+
+/*
  * A list item: leading icon (or NULL), headline, supporting text (or NULL),
  * and a trailing slot aux_m3_list_item_trailing returns for a switch, value
  * or chevron. The item is clickable; one-line and two-line heights follow

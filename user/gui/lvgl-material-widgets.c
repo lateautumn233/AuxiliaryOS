@@ -909,6 +909,23 @@ lv_obj_t*aux_m3_page(lv_obj_t*parent){
 	return page;
 }
 
+void aux_m3_safe_area_pad(lv_obj_t*obj){
+	lv_display_t*display=obj?lv_obj_get_display(obj):NULL;
+	aux_lv_window*window=display?aux_lv_window_for_display(display):NULL;
+	gui_window_client*client=window?aux_lv_window_client(window):NULL;
+	gui_window_info info;
+	gui_safe_area area;
+	gui_safe_insets insets;
+	if(!client||gui_window_caps_safe_area(&client->caps,&area)<0||gui_safe_area_empty(&area))return;
+	if(gui_window_client_get_info(client,&info)<0||info.x||info.y||
+		info.width!=client->caps.width||info.height!=client->caps.height)return;
+	if(gui_safe_area_insets(&area,0,info.width,info.height,&insets)<0)return;
+	lv_obj_set_style_pad_left(obj,lv_obj_get_style_pad_left(obj,0)+(int32_t)insets.left,0);
+	lv_obj_set_style_pad_top(obj,lv_obj_get_style_pad_top(obj,0)+(int32_t)insets.top,0);
+	lv_obj_set_style_pad_right(obj,lv_obj_get_style_pad_right(obj,0)+(int32_t)insets.right,0);
+	lv_obj_set_style_pad_bottom(obj,lv_obj_get_style_pad_bottom(obj,0)+(int32_t)insets.bottom,0);
+}
+
 lv_obj_t*aux_m3_list(lv_obj_t*parent){
 	lv_obj_t*list=lv_obj_create(parent);
 	lv_obj_add_style(list,&aux_m3_styles_get()->group,0);
