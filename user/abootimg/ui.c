@@ -303,7 +303,8 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 			      LV_FLEX_ALIGN_CENTER);
 	button=aux_m3_button(footer,AUX_M3_BUTTON_TEXT,_("Extract"),NULL);
 	lv_obj_add_event_cb(button,abootimg_extract_clicked,LV_EVENT_CLICKED,ui);
-	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Create"),NULL);
+	/* "Write" saves the form to the path; the app bar "+" starts a new one. */
+	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Write"),NULL);
 	lv_obj_add_event_cb(button,abootimg_create_clicked,LV_EVENT_CLICKED,ui);
 	abootimg_set_field(ui->name,"auxiliary");
 	abootimg_set_field(ui->cmdline,"console=ttyAMA0");
