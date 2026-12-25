@@ -95,7 +95,7 @@ $(OUT)/root.stamp: $(desktop-entries) $(theme-icons)
 CFLAGS += '-DPREVIEW_ROOT="$(ROOT)"'
 LDFLAGS += -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=fopen -Wl,--wrap=stat -Wl,--wrap=access \
 	-Wl,--wrap=gui_image_client_attach -Wl,--wrap=gui_image_client_detach -Wl,--wrap=execv \
-	-Wl,--wrap=reboot \
+	-Wl,--wrap=reboot -Wl,--wrap=shell_prefs_load \
 	$(foreach f,scene_tasks activate minimize restore_or_minimize close show_desktop send_key \
 		inject_key watch set_workarea attach_shell,-Wl,--wrap=gui_wm_client_$(f))
 

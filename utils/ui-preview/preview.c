@@ -741,6 +741,22 @@ static int client_wm_request(uint32_t id,uint32_t request){
 	return send_message(host_fd,&message,-1);
 }
 
+/*
+ * No preferences are saved here, so every load (the shell reloads on its prefs
+ * watch) would come back without the panel's cutout and drop a shell --cutout.
+ * Fill it from --cutout, as a device's saved cutout would be, so the shell's
+ * bars match where place() puts windows.
+ */
+extern int __real_shell_prefs_load(shell_prefs*prefs,const char*path);
+int __wrap_shell_prefs_load(shell_prefs*prefs,const char*path){
+	int r=__real_shell_prefs_load(prefs,path);
+	if(r==0&&prefs&&safe_area.cutout_count&&!prefs->cutout_w&&!prefs->cutout_h){
+		prefs->cutout_x=(int32_t)safe_area.cutouts[0].x,prefs->cutout_y=(int32_t)safe_area.cutouts[0].y;
+		prefs->cutout_w=safe_area.cutouts[0].width,prefs->cutout_h=safe_area.cutouts[0].height;
+	}
+	return r;
+}
+
 int __wrap_gui_wm_client_scene_tasks(
 	const char*path,struct wm_window_info*list,size_t capacity,size_t*count
 ){

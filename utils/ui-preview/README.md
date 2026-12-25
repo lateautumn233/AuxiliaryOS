@@ -46,11 +46,13 @@ larger than the camera hole itself).
 
 ```sh
 utils/ui-preview/dev.sh desktop-shell --size 1280x2772 --dpi 447 \
-	--cutout 605,0,70,152 --corner-radius 158 -- --mode mobile --cutout 605,0,70,152
+	--cutout 605,0,70,152 --corner-radius 158 -- --mode mobile
 ```
 
-The shell takes its cutout from its own preferences (`--cutout`), not from the
-output's safe area, hence the second `--cutout` after `--`. Leave
+The shell takes its cutout from its saved preferences, not from the output's
+safe area. The preview has no saved preferences, so whenever they are loaded it
+fills the cutout in from the first `--cutout`; a shell `--cutout` after `--`
+alone would be lost on the shell's next preferences reload. Leave
 `--form-factor` unset: `handheld` selects the shell's handheld (game) mode, and
 from the physical size the shell already tells a phone.
 
