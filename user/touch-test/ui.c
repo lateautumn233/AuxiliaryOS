@@ -218,6 +218,8 @@ void touch_test_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_remove_style_all(bar);
 	lv_obj_set_size(bar,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_style_pad_all(bar,aux_m3_dp(12),0);
+	/* The drawing area fills the panel; the controls stay clear of its cutouts and corners. */
+	aux_m3_safe_area_pad(bar);
 	lv_obj_set_style_pad_column(bar,aux_m3_dp(8),0);
 	lv_obj_set_flex_flow(bar,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(bar,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);

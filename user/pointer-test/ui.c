@@ -191,7 +191,7 @@ void pointer_test_ui_build(lv_obj_t *screen, void *opaque)
 {
 	pointer_test_ui *ui = opaque;
 	const aux_m3_scheme *scheme = aux_m3_scheme_current();
-	lv_obj_t *hud, *title, *footer, *button, *note;
+	lv_obj_t *hud, *title, *footer, *button, *note, *overlay;
 
 	ui->screen = screen;
 	lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -206,7 +206,18 @@ void pointer_test_ui_build(lv_obj_t *screen, void *opaque)
 			    LV_EVENT_SIZE_CHANGED, ui);
 	lv_obj_add_event_cb(ui->area, pointer_test_canvas_size, LV_EVENT_DELETE, ui);
 
-	hud = lv_obj_create(screen);
+	/*
+	 * The canvas fills the panel; the controls over it sit in a layer that
+	 * keeps clear of the panel's cutouts and corners and lets taps through.
+	 */
+	overlay = lv_obj_create(screen);
+	lv_obj_remove_style_all(overlay);
+	lv_obj_set_pos(overlay, 0, 0);
+	lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
+	lv_obj_remove_flag(overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+	aux_m3_safe_area_pad(overlay);
+
+	hud = lv_obj_create(overlay);
 	lv_obj_remove_style_all(hud);
 	lv_obj_set_width(hud, LV_PCT(92));
 	lv_obj_set_height(hud, LV_SIZE_CONTENT);
@@ -232,7 +243,7 @@ void pointer_test_ui_build(lv_obj_t *screen, void *opaque)
 	aux_m3_text_set_variant(note);
 	lv_obj_set_width(note, LV_PCT(100));
 
-	footer = lv_obj_create(screen);
+	footer = lv_obj_create(overlay);
 	lv_obj_remove_style_all(footer);
 	lv_obj_set_size(footer, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_color(footer, scheme->surface_container, 0);

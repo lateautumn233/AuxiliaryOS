@@ -210,6 +210,8 @@ void emulated_input_ui_build(lv_obj_t *screen, void *opaque)
 	lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_all(screen, 0, 0);
 	lv_obj_set_style_pad_row(screen, 0, 0);
+	/* The keyboard fills the panel; keep it off the cutouts and rounded corners. */
+	aux_m3_safe_area_pad(screen);
 	lv_obj_set_style_bg_color(screen, scheme->surface_container_lowest, 0);
 	lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
 	(void)aux_m3_app_bar(screen, NULL, _("Emulated Input"));
