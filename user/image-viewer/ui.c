@@ -166,7 +166,7 @@ static void viewer_sync(void*unused){
 		snprintf(text,sizeof(text),"%u%%",(image_viewer_effective_zoom(
 			viewer,(uint32_t)lv_area_get_width(&area),(uint32_t)lv_area_get_height(&area)
 		)+5U)/10U);
-	}else text[0]=0;
+	}else snprintf(text,sizeof(text),"%s","\xE2\x80\x93");
 	lv_label_set_text(viewer_main.zoom,text);
 	lv_obj_invalidate(viewer_main.canvas.obj);
 	viewer_draw_dialog();
