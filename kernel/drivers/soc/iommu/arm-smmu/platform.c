@@ -1238,6 +1238,27 @@ static int smmu_handoff_stop(device *dev)
 	if (error)
 		goto finish;
 
+	/*
+	 * A previous system's unused streams can hold most context banks.
+	 * Unmap them and release their banks before allocating bypass banks for
+	 * the handed-over streams, so those streams stay in low banks instead
+	 * of landing on 0x37, which Windows's SMMU driver assigns statically.
+	 */
+	if (hw->previous_system) {
+		for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
+			if (hw->streams[index].firmware && !hw->streams[index].boot_declared) {
+				error = smmu_handoff_unmap_slot(hw, index);
+				if (error)
+					goto finish;
+			}
+		}
+		error = smmu_global_flush(hw);
+		if (!error)
+			error = smmu_release_previous_contexts(hw);
+		if (error)
+			goto finish;
+	}
+
 	/* Leave bypass contexts for consumers that may still master. */
 	error = smmu_handoff_keep_active(hw, next_owns_smmu);
 	if (error)
@@ -1262,6 +1283,13 @@ static int smmu_handoff_stop(device *dev)
 			goto finish;
 	}
 	if (hw->previous_system) {
+		for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
+			if (!hw->streams[index].handoff_context_valid)
+				continue;
+			error = smmu_handoff_relocate_stream(hw, index);
+			if (error)
+				goto finish;
+		}
 		error = smmu_global_flush(hw);
 		if (!error)
 			error = smmu_release_previous_contexts(hw);

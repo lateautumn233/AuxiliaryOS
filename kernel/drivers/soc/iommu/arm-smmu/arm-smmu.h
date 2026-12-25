@@ -465,6 +465,7 @@ extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsign
 extern int smmu_put_stream(arm_smmu_hw*hw,unsigned slot);
 /* Writes the stream as firmware left it; the host record is kept. */
 extern int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent);
+extern int smmu_handoff_relocate_stream(arm_smmu_hw*hw,unsigned slot);
 extern void smmu_unmap_stream(arm_smmu_hw*hw,unsigned slot);
 
 #endif

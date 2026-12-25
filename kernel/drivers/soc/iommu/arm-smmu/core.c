@@ -1336,6 +1336,67 @@ fail:
 	return EIO;
 }
 
+/*
+ * Move an already handed-over bypass stream to a lower free context bank once
+ * orphan banks from a previous system have been released.
+ */
+int smmu_handoff_relocate_stream(arm_smmu_hw *hw, unsigned slot)
+{
+	arm_smmu_stream *stream;
+	uint32_t old_cb, new_cb, gr1, sctlr, s2cr;
+	unsigned old_context, new_context;
+	int r;
+
+	if (unlikely(!hw || slot >= hw->num_mapping_groups))
+		return EINVAL;
+	stream = &hw->streams[slot];
+	if (!stream->valid || !stream->handed_over || !stream->handoff_context_valid)
+		return 0;
+	old_context = stream->handoff_context;
+	if (old_context <= hw->num_s2_context_banks)
+		return 0;
+	r = smmu_allocate_context(hw, hw->num_s2_context_banks,
+				  old_context - hw->num_s2_context_banks, &new_context, false);
+	if (r == ENOSPC)
+		return 0;
+	if (r)
+		return r;
+	old_cb = smmu_context_base(hw, old_context);
+	new_cb = smmu_context_base(hw, new_context);
+	gr1 = smmu_gr1_base(hw);
+	sctlr = smmu_read(hw, old_cb + SMMU_CB_SCTLR);
+	if (smmu_write_checked(hw, new_cb + SMMU_CB_SCTLR, 0, UINT32_MAX) ||
+	    smmu_write_checked(hw, gr1 + SMMU_GR1_CBA2R(new_context), SMMU_CBA2R_VA64,
+			       SMMU_CBA2R_VA64) ||
+	    smmu_write_checked(hw, gr1 + SMMU_GR1_CBAR(new_context),
+			       SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS, SMMU_CBAR_TYPE_MASK))
+		goto fail;
+	if (new_context < SMMU_MAX_CONTEXTS)
+		__atomic_store_n(&hw->context_programmed[new_context], true, __ATOMIC_RELEASE);
+	smmu_write(hw, new_cb + SMMU_CB_FSR, UINT32_MAX);
+	if (smmu_fault_status(smmu_read(hw, new_cb + SMMU_CB_FSR)))
+		goto fail;
+	if (smmu_write_checked(hw, new_cb + SMMU_CB_SCTLR, sctlr,
+			       SMMU_SCTLR_M | SMMU_SCTLR_CFCFG | SMMU_SCTLR_CFIE | SMMU_SCTLR_CFRE))
+		goto fail;
+	s2cr = new_context | smmu_s2cr_shareability(hw);
+	if (hw->extended_ids)
+		s2cr |= SMMU_S2CR_EXIDVALID;
+	if (smmu_write_checked(hw, SMMU_GR0_S2CR(slot), s2cr,
+			       SMMU_S2CR_TYPE_MASK | SMMU_S2CR_SHCFG_NSH |
+			       SMMU_S2CR_EXIDVALID | SMMU_S2CR_CBNDX_MASK))
+		goto fail;
+	stream->handoff_context = (uint8_t)new_context;
+	if (old_context < hw->num_context_banks)
+		hw->context_owned[old_context] = false;
+	return 0;
+fail:
+	(void)smmu_write_checked(hw, new_cb + SMMU_CB_SCTLR, 0, UINT32_MAX);
+	if (new_context < hw->num_context_banks)
+		hw->context_owned[new_context] = false;
+	return EIO;
+}
+
 /* A stream whose consumer no longer masters leaves no mapping behind. */
 void smmu_unmap_stream(arm_smmu_hw*hw,unsigned slot){
 	arm_smmu_stream*stream;
