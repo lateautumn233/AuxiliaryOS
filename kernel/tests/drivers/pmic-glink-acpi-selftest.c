@@ -20,6 +20,7 @@
 extern const driver_acpi_ops qcom_pmic_glink_acpi;
 extern const uint8_t battery_embedded_data[];
 extern const uint64_t battery_embedded_size;
+extern bool pmic_glink_sc8585_i2c;
 
 static const uint8_t dsd_uuid[16]={
 	0x14,0xd8,0xff,0xda,0xba,0x6e,0x8c,0x4d,0x8a,0x91,0xbc,0x9b,0xbf,0x4a,0xa3,0x01,
@@ -687,7 +688,9 @@ static void check_supply(void){
 
 static int pmic_glink_acpi_selftest(void){
 	aml_bytes scope;
+	const bool sc8585_i2c=pmic_glink_sc8585_i2c;
 	passed=failed=0;
+	pmic_glink_sc8585_i2c=false;
 	check_charging();
 	check_supply();
 	bool built=generate("xiaomi,mca-pmic-glink","southchip,sc8541",NULL,&scope);
@@ -714,6 +717,12 @@ static int pmic_glink_acpi_selftest(void){
 	check(built&&has(&scope,"PMGK")&&!pump_i2c(&scope)&&!has(&scope,"qcom,mca-mode")&&!has(&scope,"CLFN0007"),
 		"a non-MCA PMIC GLINK gets neither pump I2C nor the marker");
 	aml_bytes_free(&scope);
+	pmic_glink_sc8585_i2c=true;
+	built=generate("xiaomi,mca-pmic-glink","sc8585_master",NULL,&scope);
+	check(built&&pump_i2c(&scope)&&has(&scope,"buck-only")&&has(&scope,"pd-21014"),
+		"pmic_glink.sc8585_i2c=1 adds the SC8585 I2C and keeps buck-only and the PD caps");
+	aml_bytes_free(&scope);
+	pmic_glink_sc8585_i2c=sc8585_i2c;
 	log_info("PMIC GLINK ACPI self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

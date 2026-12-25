@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* PMIC glink (PMGK), battery manager (PMBM), and charger-managed fuel gauges with UCSI. */
 
+#ifndef ACPI_DT_HOST
+#include<kernel/core/cmdline.h>
+#endif
 #include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
 #include"pmic-glink-mca-acpi.h"
@@ -524,6 +527,20 @@ static void pmic_glink_add_gauges(aml_bytes*scope,acpi_dt_context*context){
 	}
 }
 
+/*
+ * pmic_glink.sc8585_i2c=1: also hand the SC8585 to PMGK as an I2C resource, so
+ * its Windows driver can set the pump's VBUS OVP before a 9 V request. Off by
+ * default: qcpmicglink8750 up to 5483.538 refuses to start with any I2C
+ * resource. The board stays buck-only either way.
+ */
+bool pmic_glink_sc8585_i2c;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(pmic_glink_sc8585_i2c){
+	.key="pmic_glink.sc8585_i2c=",.type=cmd_cb_bool,
+	.target.boolean=&pmic_glink_sc8585_i2c,.val_len=sizeof(pmic_glink_sc8585_i2c),
+};
+#endif
+
 /* *buck_only: no supported pump went into the resources. *sc8585_pd: Warsaw SC8585 PD layout/caps. */
 static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*context,const char**dependencies,size_t*count,
 	bool*buck_only,bool*sc8585_pd){
@@ -541,6 +558,8 @@ static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*con
 		*sc8585_pd=other>=0;
 		acpi_dt_info("%s: charge pump %s not supported, %s",PMGK_DEVICE_NAME,
 			other>=0?fdt_get_name(context->fdt,other,NULL):"absent or",MCA_MODE_BUCK_ONLY);
+		if(pmic_glink_sc8585_i2c&&other>=0&&!pmic_glink_add_i2c_device(resources,context,other,dependencies,count))
+			acpi_dt_warn("%s is not on a published bus",fdt_get_name(context->fdt,other,NULL));
 	}
 	return true;
 }
