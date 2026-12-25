@@ -1073,10 +1073,11 @@ static bool smmu_warsaw_physical(device *consumer)
 
 	if (!warsaw_kdnet || !tree || fdt_node_check_compatible(tree, 0, "qcom,sun"))
 		return false;
-	/* SPI3's GPI uses physical ring addresses in Windows. After
-	 * gpi_handoff_stop, no channel can use the former DMA tables. */
-	return !strcmp(consumer->id, "ufshc@1d84000") ||
-	       !strcmp(consumer->id, "qcom,gpi-dma@a00000");
+	/* Leave QUP1 GPI (0xB6) unmapped once gpi_handoff_stop has quiesced it:
+	 * keeping a bypass context in PopulateXBLEntries() makes Windows SPI3
+	 * transfers time out (0xC0000001 -> 0xC00000B5), while unmapping it
+	 * lets qcsmmu own the stream and matches working pre-rebase boots. */
+	return !strcmp(consumer->id, "ufshc@1d84000");
 }
 
 static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
