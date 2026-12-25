@@ -496,11 +496,17 @@ static void files_draw_rows(void){
 
 static void files_draw_crumbs(void){
 	const char*path=files_main.manager->current_path;
-	size_t count=gui_file_manager_breadcrumb_count(path);
+	size_t count=gui_file_manager_breadcrumb_count(path),hidden=0;
 	char label[GUI_FILE_MANAGER_NAME_MAX];
 	char*target=malloc(GUI_FILE_MANAGER_PATH_MAX);
+	lv_obj_t*ellipsis;
 	lv_obj_clean(files_main.crumbs);
 	if(!target)return;
+	/* Stands for the leading folders when the path is wider than the window. */
+	ellipsis=aux_m3_button(files_main.crumbs,AUX_M3_BUTTON_TEXT,NULL,"\xE2\x80\xA6");
+	lv_obj_set_style_pad_hor(ellipsis,aux_m3_dp(8),0);
+	lv_group_remove_obj(ellipsis);
+	lv_obj_add_flag(ellipsis,LV_OBJ_FLAG_HIDDEN);
 	for(size_t index=0;index<count;index++){
 		lv_obj_t*button;
 		if(gui_file_manager_breadcrumb(path,index,label,sizeof(label),target,GUI_FILE_MANAGER_PATH_MAX)<0)break;
@@ -519,6 +525,19 @@ static void files_draw_crumbs(void){
 	}
 	free(target);
 	lv_obj_update_layout(files_main.crumbs);
+	/*
+	 * Children: the ellipsis, then crumb 0, and a separator before each later
+	 * crumb. Fold crumbs from the root until the rest fits, keeping the last
+	 * and the separator before the first one shown.
+	 */
+	while(hidden+1U<count&&lv_obj_get_scroll_right(files_main.crumbs)>0){
+		lv_obj_add_flag(lv_obj_get_child(files_main.crumbs,(int32_t)(1U+2U*hidden)),LV_OBJ_FLAG_HIDDEN);
+		if(hidden)lv_obj_add_flag(lv_obj_get_child(files_main.crumbs,(int32_t)(2U*hidden)),LV_OBJ_FLAG_HIDDEN);
+		hidden++;
+		lv_obj_remove_flag(ellipsis,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_update_layout(files_main.crumbs);
+	}
+	if(hidden)lv_obj_add_event_cb(ellipsis,files_crumb_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)(hidden-1U));
 	lv_obj_scroll_to_x(files_main.crumbs,LV_COORD_MAX,LV_ANIM_OFF);
 }
 
