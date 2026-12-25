@@ -772,6 +772,8 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_obj_add_event_cb(ui->back_button,bootmenu_ui_interaction,LV_EVENT_FOCUSED,ui);
 	if(ui->group)lv_group_add_obj(ui->group,ui->back_button);
 	ui->boot_button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,LV_SYMBOL_POWER,_("Boot"));
+	/* Nothing to boot until bootmgrd lists the entries; bootmenu_ui_set_empty enables it then. */
+	lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
 	if(ui->app){
 		lv_obj_t*manage=aux_m3_button(footer,AUX_M3_BUTTON_OUTLINED,NULL,_("Manage"));
 		lv_obj_add_event_cb(manage,bootmenu_ui_manage_clicked,LV_EVENT_CLICKED,ui);
