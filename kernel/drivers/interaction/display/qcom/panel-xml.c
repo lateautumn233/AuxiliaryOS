@@ -3,6 +3,9 @@
 
 #define TAG "panel-xml"
 #include<defines.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/core/cmdline.h>
+#endif
 #include<kernel/firmware/acpi-dt.h>
 #include"panel-dsc.h"
 #include<kernel/core/of.h>
@@ -549,6 +552,18 @@ static void panel_reset_info(panel_buffer*buffer,const void*fdt,int panel){
 	panel_put(buffer,"<DisplayResetInfo>%u %u %u %u 0</DisplayResetInfo>\n",assert_level,assert_ms*1000,pre_ms*1000,post_ms*1000);
 }
 
+/*
+ * panel_xml.reset_line=0 keeps the reset GPIO out of the display device, for a
+ * driver that would pulse a lit panel without initializing it again.
+ */
+static bool panel_xml_reset_line=true;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(panel_xml_reset_line){
+	.key="panel_xml.reset_line=",.type=cmd_cb_bool,
+	.target.boolean=&panel_xml_reset_line,.val_len=sizeof(panel_xml_reset_line),
+};
+#endif
+
 /* A display connection needs both a published GPIO controller and a
  * pulse the consumer can represent. Keep this separate from the legacy
  * GPIO number and power-off sequence, which need no pulse description. */
@@ -556,7 +571,7 @@ static void panel_reset_connection(panel_buffer*buffer,const void*fdt,int panel,
 				   uint32_t pin,const acpi_namespace*ns,acpi_panel_reset*line){
 	int length;
 	const fdt32_t*sequence=fdt_getprop(fdt,panel,"qcom,mdss-dsi-reset-sequence",&length);
-	if(!ns||!line||pin>UINT16_MAX||!has(fdt,controller,"gpio-controller")||
+	if(!panel_xml_reset_line||!ns||!line||pin>UINT16_MAX||!has(fdt,controller,"gpio-controller")||
 	   integer(fdt,controller,"#gpio-cells",0)!=2||!acpi_dt_is_enabled(fdt,controller))return;
 	if(!sequence||(length!=6*(int)sizeof(*sequence)&&length!=8*(int)sizeof(*sequence)))return;
 	size_t pairs=(size_t)length/(2*sizeof(*sequence));
