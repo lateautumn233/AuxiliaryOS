@@ -274,6 +274,19 @@ static void log_viewer_chip_clicked(lv_event_t*event){
 		if(ui->chips[index]==chip)log_viewer_ui_set_filter(ui,(log_viewer_filter)index);
 }
 
+/* On a narrow window the summary takes its own line under the filters instead of squeezing beside them. */
+static void log_viewer_filters_resized(lv_event_t*event){
+	log_viewer_ui*ui=lv_event_get_user_data(event);
+	lv_obj_t*row=lv_event_get_target(event);
+	bool narrow=lv_obj_get_width(row)<aux_m3_dp(600);
+	if(!ui||!ui->status||narrow==(lv_obj_get_style_flex_flow(row,0)==LV_FLEX_FLOW_ROW_WRAP))return;
+	lv_obj_set_flex_flow(row,narrow?LV_FLEX_FLOW_ROW_WRAP:LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_row(row,aux_m3_dp(8),0);
+	lv_obj_set_flex_grow(ui->status,narrow?0:1);
+	lv_obj_set_width(ui->status,narrow?LV_PCT(100):LV_SIZE_CONTENT);
+	lv_obj_set_style_text_align(ui->status,narrow?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_RIGHT,0);
+}
+
 static void log_viewer_control_close(log_viewer_ui*ui){
 	aux_m3_dialog_close(ui->control_dialog);
 }
@@ -437,6 +450,7 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_flex_grow(ui->status,1);
 	lv_obj_set_style_text_align(ui->status,LV_TEXT_ALIGN_RIGHT,0);
+	lv_obj_add_event_cb(row,log_viewer_filters_resized,LV_EVENT_SIZE_CHANGED,ui);
 	log_viewer_build_table(ui,screen);
 	ui->pager=lv_obj_create(screen);
 	lv_obj_remove_style_all(ui->pager);
