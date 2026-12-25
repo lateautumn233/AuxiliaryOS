@@ -584,11 +584,27 @@ static void pmic_glink_append_int_prop(aml_bytes*properties,size_t*count,const c
 	(*count)++;
 }
 
+/*
+ * pmic_glink.atl_cell=1 declares the ATL cell on a stock tree, whose nodes do
+ * not name it; the Windows driver then charges by that cell's table.
+ */
+static bool pmic_glink_atl_cell;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(pmic_glink_atl_cell){
+	.key="pmic_glink.atl_cell=",.type=cmd_cb_bool,
+	.target.boolean=&pmic_glink_atl_cell,.val_len=sizeof(pmic_glink_atl_cell),
+};
+#endif
+
 /* A separate test tree opts in after its cell and active Android table are verified. */
 static const char*pmic_glink_cell_profile(acpi_dt_context*context,int node){
 	int length,gauges[MCA_MAX_GAUGES],pump;
 	uint64_t address;
 	const char*profile=acpi_dt_getprop(context->fdt,node,MCA_CELL_PROFILE_PROPERTY,&length);
+	if(!profile&&pmic_glink_atl_cell){
+		profile=MCA_CELL_PROFILE_ATL_BUCK_V1;
+		length=sizeof(MCA_CELL_PROFILE_ATL_BUCK_V1);
+	}
 	if(!profile)return NULL;
 	if(length!=sizeof(MCA_CELL_PROFILE_ATL_BUCK_V1)||
 		memcmp(profile,MCA_CELL_PROFILE_ATL_BUCK_V1,sizeof(MCA_CELL_PROFILE_ATL_BUCK_V1))){
