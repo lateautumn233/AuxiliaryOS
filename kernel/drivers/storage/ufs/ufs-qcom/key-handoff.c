@@ -23,15 +23,16 @@ static bool handoff_loaded;
 static bool handoff_keys;
 static bool handoff_write;
 
-static bool boot_switch(const char*name){
+static bool boot_switch(const char*name,bool fallback){
 	char value[3];
-	return cmdline_get_value(value,sizeof(value),name)&&!strcmp(value,"1");
+	if(!cmdline_get_value(value,sizeof(value),name))return fallback;
+	return fallback?strcmp(value,"0")!=0:!strcmp(value,"1");
 }
 
 static void load_locked(void){
 	if(handoff_loaded)return;
-	__atomic_store_n(&handoff_keys,boot_switch("qcom_ufs.key_handoff"),__ATOMIC_RELEASE);
-	__atomic_store_n(&handoff_write,handoff_keys&&boot_switch("qcom_ufs.key_handoff_write"),__ATOMIC_RELEASE);
+	__atomic_store_n(&handoff_keys,boot_switch("qcom_ufs.key_handoff",false),__ATOMIC_RELEASE);
+	__atomic_store_n(&handoff_write,handoff_keys&&boot_switch("qcom_ufs.key_handoff_write",true),__ATOMIC_RELEASE);
 	__atomic_store_n(&handoff_loaded,true,__ATOMIC_RELEASE);
 }
 

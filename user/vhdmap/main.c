@@ -38,9 +38,9 @@
 #define SOURCE_NEW "/run/vhdmap.new." /* and six letters, others for each: a single file is mapped without SCAN_LOCK */
 #define RECORD_MAX 768U
 #define SCAN_LOCK "/run/vhdmap.lock"
-#define ANDROID_DATA "/android-data"
+#define ANDROID_DATA "/data"
 #define USERDATA_VIEW "/dev/userdata-view"
-#define BOOT_SWITCH "vhdmap.scan=1"
+#define BOOT_SWITCH "vhdmap.scan"
 #define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
 #define SCAN_DEFAULT_DEPTH 2U
 #define MAX_DM_TARGETS 4096U
@@ -1021,7 +1021,7 @@ static void usage(void){
 	puts("  -W, --wait N      wait up to N seconds for DIR mount on FBE boots");
 	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
 	puts("  -l, --label NAME  dm device name (default: file basename)");
-	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
+	puts("  -b, --boot        do nothing if " BOOT_SWITCH "=0 or the vhdx-scan setting is off");
 	puts("  -F, --first       of a scan, only what the boot menu starts by default, if that is a file there");
 	puts("  -f, --follow      stay, apply the /storage/android-data settings and map as they say");
 #ifdef VHDMAP_SELFTEST
@@ -1069,7 +1069,8 @@ int main(int argc,char**argv){
 	}
 	if(scan_dir){
 		if(argc!=optind){usage();return 2;}
-		if(boot&&!cmdline_has(BOOT_SWITCH))return 0;
+		if(boot&&(cmdline_has(BOOT_SWITCH "=0")||
+			(!cmdline_has(BOOT_SWITCH "=1")&&!follow_scan_setting())))return 0;
 		if(wait_sec){
 			if(!cmdline_has(FBE_SWITCH)){printf("vhdmap: FBE view not expected on this boot\n");return 0;}
 			if(!wait_mount_ready(scan_dir,wait_sec)){printf("vhdmap: %s not mounted after %u s\n",scan_dir,wait_sec);return 0;}

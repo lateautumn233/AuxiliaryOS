@@ -37,7 +37,7 @@ struct lv_group_t;
 #define BOOTMENU_IMAGE_MAX 512U
 /* Bytes of a name that is put after a title. */
 #define BOOTMENU_TITLE_NAME_MAX 48U
-#define BOOTMENU_ANDROID_DATA "/android-data"
+#define BOOTMENU_ANDROID_DATA "/data"
 
 /* The removable-media file name UEFI looks for on this architecture. */
 #if defined(__aarch64__)

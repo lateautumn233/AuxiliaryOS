@@ -1,10 +1,10 @@
 # What may be done with the Android userdata
 
 On a boot with `qcom_qtee.query=keymint-ro-fbe` the kernel mounts the decrypted Android userdata
-read-only on `/android-data` and publishes it as `/system/storage/AndroidData`. AuxiliaryOS may write
+read-only on `/data` and publishes it as `/system/storage/AndroidData`. AuxiliaryOS may write
 userdata and may grow and shrink it, when the user asks for that. This mount cannot do it yet: with
 the hardware-wrapped keys of a device it has a read-only mapping alone. Three things go beyond
-reading, and each is off by default:
+reading. `vhdx-scan` and `next-os-write` are on by default, `key-handoff` is off:
 
 | Option | Effect | Boot parameter | Setting (confd, namespace `system`) |
 | --- | --- | --- | --- |
@@ -12,8 +12,8 @@ reading, and each is off by default:
 | `key-handoff` | hand its wrapped keys to the next OS | `qcom_ufs.key_handoff` | `/storage/android-data/key-handoff` |
 | `next-os-write` | let that OS write the blocks of the mapped VHDX files | `qcom_ufs.key_handoff_write` | `/storage/android-data/next-os-write` |
 
-`next-os-write` needs `key-handoff` and is switched on separately. Switching `key-handoff` off takes
-it along, and it does not come back with the keys.
+`next-os-write` needs `key-handoff` and has no effect without it. Switching `key-handoff` off takes it
+along; when the keys are switched on again, the `android-data` service applies its setting again.
 
 A VHDX that differs from another one, which is what a snapshot leaves, is not mapped by its place on
 the storage: the kernel reads it and its parents as a read-only `vdisk`. The parents have to be plain
@@ -47,7 +47,8 @@ went on without the keys, or why no handoff of this boot can carry them; `enable
 `Changed` tells once, as an `option` event of `key-handoff`, when it changes.
 
 A choice made through the methods lasts for this boot. A setting is saved and applied on every boot,
-and again whenever it changes; a missing value, one that is not a boolean, or no confd means off.
+and again whenever it changes; a missing value or no confd means the default, one that is not a
+boolean means off.
 
 Who wins, first to last:
 
@@ -56,7 +57,11 @@ Who wins, first to last:
 3. The setting. It neither overrides 2 nor switches off what the boot parameter 1 switched on.
 
 confd refuses with `EACCES` any change of these three settings, by whatever method or parent path,
-unless the caller is full root as above, or esysmgr restoring the saved configuration.
+unless the caller is full root as above, esysmgr restoring the saved configuration, or confd's own
+unit loading the shipped defaults.
+
+While userdata is mounted on `/data`, settings are not saved: esysmgr, alarmd and logd keep their
+state only on a writable ext volume there.
 
 That guards the settings, not their file: any uid 0 can write `/data/auxiliaryos/config.json`
 directly, and the next boot applies it. uid 0 can also write the kernel's memory through `/dev/mem`,

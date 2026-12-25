@@ -507,6 +507,14 @@ static bool full_admin(const ipcbus_message*m){
 	return m->role==AUX_ROLE_ADMIN&&(m->caps&all)==all;
 }
 
+/* confd's own unit loads the shipped defaults, which may have such a setting on. */
+static bool loads_defaults(const ipcbus_message*m,const char*method){
+	bool defaults=false;
+	return !strcmp(method,"Load")&&!m->uid&&m->role==AUX_ROLE_SERVICE&&
+		ipcbus_view_bool(ipcbus_view_get(m->value,"defaults"),&defaults)&&defaults&&
+		m->role_unit&&!strcmp(m->role_unit,"confd");
+}
+
 static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
 	confd_method*method=userdata;
 	confd_server*s=method->server;
@@ -531,7 +539,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	store=ns->store;
 	store->uid=acting_uid(ns,m);store->gid=store->uid==m->uid?m->gid:ns->gid;store->ngroups=m->ngroups;
 	memcpy(store->groups,m->groups,m->ngroups*sizeof(*m->groups));
-	store->limited=!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&!full_admin(m);
+	store->limited=!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&!full_admin(m)&&!loads_defaults(m,name);
 	if(ns->read_only&&namespace_mutating(name))return -EROFS;
 	field=ipcbus_view_get(m->value,"tree");
 	if(field.at&&!ipcbus_view_bool(field,&tree))return -EINVAL;

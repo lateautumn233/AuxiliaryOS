@@ -2,7 +2,8 @@
 /*
  * What this boot does with the Android userdata beyond reading it, as Options of
  * /system/storage/AndroidData publishes it: map the VHDX files on it, hand its wrapped keys to
- * the next OS, and let that OS write the blocks of those VHDX files. All off by default.
+ * the next OS, and let that OS write the blocks of those VHDX files. Handing over the keys is off
+ * by default; the scan is on, and so is the write wherever the keys are handed over at boot.
  */
 #define TAG "android-data"
 #include"fbe.h"
@@ -59,8 +60,16 @@ static void load_locked(void){
 	options_loaded=true;
 	for(unsigned i=0;i<QCOM_FBE_OPTIONS;i++){
 		char value[3];
+		/* On by default, as the shipped settings are, and off again when a setting says so. */
+		if(i==QCOM_FBE_VHDX_SCAN||(i==QCOM_FBE_NEXT_OS_WRITE&&options[QCOM_FBE_KEY_HANDOFF].enabled)){
+			options[i].enabled=true;
+			options[i].source=QCOM_FBE_CONFIG;
+		}
 		if(!cmdline_get_value(value,sizeof(value),options[i].parameter))continue;
-		if(!strcmp(value,"0"))options[i].source=QCOM_FBE_BOOT;
+		if(!strcmp(value,"0")){
+			options[i].enabled=false;
+			options[i].source=QCOM_FBE_BOOT;
+		}
 		else if(!strcmp(value,"1")){
 			if(i==QCOM_FBE_NEXT_OS_WRITE&&!options[QCOM_FBE_KEY_HANDOFF].enabled){
 				log_warn("%s needs %s=1",options[i].parameter,options[QCOM_FBE_KEY_HANDOFF].parameter);

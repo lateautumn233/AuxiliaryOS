@@ -16,8 +16,8 @@ enum{
 extern int follow_run(void(*scan)(void));
 /* Whether an option of the userdata object is on now; off without that object. 0, or an errno when nobody can tell. */
 extern int follow_query(int bus,unsigned option,bool*on);
-/* What one setting means: anything but true is off. */
-extern bool follow_value(const ipcbus_value*value);
-/* Take the write back where its keys are missing; false if it did. */
-extern bool follow_resolve(bool wanted[FOLLOW_OPTIONS]);
+/* What one setting means: its default if missing, else anything but true is off. */
+extern bool follow_value(unsigned option,const ipcbus_value*value);
+/* The saved vhdx-scan, for the scan before the boot menu. */
+extern bool follow_scan_setting(void);
 #endif

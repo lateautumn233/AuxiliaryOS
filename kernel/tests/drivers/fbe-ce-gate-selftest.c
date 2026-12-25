@@ -260,8 +260,8 @@ static int fbe_ce_gate_selftest(void){
 	check(!r,"stage production CE locked state and register /system/storage/AndroidData");
 	if(r)goto out;
 
-	check(file_open(filesystem_get_root(),&f,"android-data/secret",FILE_READ)==ENOENT,
-		"before Unlock /android-data/secret is unmounted and unreadable (ENOENT)");
+	check(file_open(filesystem_get_root(),&f,"data/secret",FILE_READ)==ENOENT,
+		"before Unlock /data/secret is unmounted and unreadable (ENOENT)");
 	if(f){file_close(f);f=NULL;}
 	check(!bus_read_state(mm,base,bus,st,sizeof(st))&&!strcmp(st,"locked"),
 		"ipcbus State property reports locked before Unlock");
@@ -289,8 +289,8 @@ static int fbe_ce_gate_selftest(void){
 		check(ur==-EACCES,"non-root caller outside mount group rejected by Unlock (-EACCES)");
 		check(!bus_read_state(mm,base,bus,st,sizeof(st))&&!strcmp(st,"locked"),
 			"rejected non-mount caller leaves ipcbus State locked");
-		check(file_open(filesystem_get_root(),&f,"android-data/secret",FILE_READ)==ENOENT,
-			"/android-data remains unmounted after unauthorized non-mount Unlock attempt");
+		check(file_open(filesystem_get_root(),&f,"data/secret",FILE_READ)==ENOENT,
+			"/data remains unmounted after unauthorized non-mount Unlock attempt");
 		if(f){file_close(f);f=NULL;}
 	}
 
@@ -314,8 +314,8 @@ static int fbe_ce_gate_selftest(void){
 			"wrong PIN sets ipcbus State to error");
 		check(!bus_read_error(mm,base,own,&lerr)&&lerr==EACCES,
 			"wrong PIN sets ipcbus LastError to EACCES");
-		check(file_open(filesystem_get_root(),&f,"android-data/secret",FILE_READ)==ENOENT,
-			"after wrong PIN /android-data remains unmounted and unreadable (ENOENT)");
+		check(file_open(filesystem_get_root(),&f,"data/secret",FILE_READ)==ENOENT,
+			"after wrong PIN /data remains unmounted and unreadable (ENOENT)");
 		if(f){file_close(f);f=NULL;}
 
 		int vr=bus_call_unlock(mm,base,own,"1234");
@@ -324,22 +324,22 @@ static int fbe_ce_gate_selftest(void){
 		caller->gid=sg;caller->egid=seg;caller->ngroups=sng;
 		caller->groups[0]=sg0;caller->cap_effective=sc;
 
-		check(vr==0,"mount-group caller valid PIN unlocks and mounts /android-data without CAP_SYS_ADMIN");
+		check(vr==0,"mount-group caller valid PIN unlocks and mounts /data without CAP_SYS_ADMIN");
 		check(!bus_read_state(mm,base,bus,st,sizeof(st))&&!strcmp(st,"unlocked"),
 			"valid PIN sets ipcbus State to unlocked");
 		check(!bus_read_error(mm,base,bus,&lerr)&&lerr==0,
 			"valid PIN resets ipcbus LastError to 0");
-		r=file_open(filesystem_get_root(),&f,"android-data/secret",FILE_READ);
-		check(!r&&f,"after valid PIN /android-data/secret opens read-only");
+		r=file_open(filesystem_get_root(),&f,"data/secret",FILE_READ);
+		check(!r&&f,"after valid PIN /data/secret opens read-only");
 		if(!r&&f){
 			char buf[32]={0};
 			size_t got=0;
 			check(!file_read(f,buf,24,&got)&&got==24&&!memcmp(buf,"FBE-CE-UNLOCKED-PAYLOAD!",24),
-				"after valid PIN /android-data/secret reads exact F2FS payload");
+				"after valid PIN /data/secret reads exact F2FS payload");
 			file_close(f);f=NULL;
 		}
-		check(file_open(filesystem_get_root(),&f,"android-data/secret",FILE_RW)==EROFS,
-			"production userdata_permission refuses write-open on /android-data with EROFS");
+		check(file_open(filesystem_get_root(),&f,"data/secret",FILE_RW)==EROFS,
+			"production userdata_permission refuses write-open on /data with EROFS");
 		if(f){file_close(f);f=NULL;}
 	}
 
@@ -364,8 +364,8 @@ static int fbe_ce_gate_selftest(void){
 	check(!bus_read_state(mm,base,bus,st,sizeof(st))&&!strcmp(st,"stopped"),
 		"throttled PIN enters terminal stopped State");
 	check(bus_call_unlock(mm,base,bus,"1234")==-EIO,"terminal stopped state refuses valid PIN with -EIO");
-	check(file_open(filesystem_get_root(),&f,"android-data/secret",FILE_READ)==ENOENT,
-		"terminal stopped state keeps /android-data unmounted and unreadable");
+	check(file_open(filesystem_get_root(),&f,"data/secret",FILE_READ)==ENOENT,
+		"terminal stopped state keeps /data unmounted and unreadable");
 	if(f){file_close(f);f=NULL;}
 
 out:

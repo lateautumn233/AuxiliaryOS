@@ -2,8 +2,8 @@
 storage:
   android-data:
     # Map the VHDX files at its top level as disks.
-    vhdx-scan: false
+    vhdx-scan: true
     # Hand its wrapped keys to the next OS.
     key-handoff: false
-    # Let that OS write the blocks of the mapped VHDX files; needs key-handoff.
-    next-os-write: false
+    # Let that OS write the blocks of the mapped VHDX files; without key-handoff it has no effect.
+    next-os-write: true

@@ -275,15 +275,13 @@ int vhdx_selftest(void){
 	scheck(test_open_img(fd,img,&info)!=0,"reject two BAT entries aliasing same payload block");
 
 	/* The settings /storage/android-data holds. */
-	bool wanted[FOLLOW_OPTIONS]={[FOLLOW_NEXT_OS_WRITE]=true,[FOLLOW_VHDX_SCAN]=true};
-	scheck(!follow_resolve(wanted)&&!wanted[FOLLOW_NEXT_OS_WRITE]&&!wanted[FOLLOW_KEY_HANDOFF]&&wanted[FOLLOW_VHDX_SCAN],
-		"next-os-write without key-handoff stays off, alone");
-	wanted[FOLLOW_KEY_HANDOFF]=wanted[FOLLOW_NEXT_OS_WRITE]=true;
-	scheck(follow_resolve(wanted)&&wanted[FOLLOW_NEXT_OS_WRITE],"next-os-write with key-handoff goes on");
+	const unsigned scan=FOLLOW_VHDX_SCAN;
+	scheck(follow_value(scan,NULL)&&follow_value(FOLLOW_NEXT_OS_WRITE,NULL)&&!follow_value(FOLLOW_KEY_HANDOFF,NULL),
+		"without settings the scan and the write are on, the keys off");
 	ipcbus_value*values[]={ipcbus_value_bool(true),ipcbus_value_bool(false),ipcbus_value_int(1),ipcbus_value_string("true")};
-	scheck(values[0]&&follow_value(values[0]),"true switches a setting on");
-	scheck(!follow_value(NULL)&&!follow_value(values[1]),"a missing or false setting is off");
-	scheck(values[2]&&!follow_value(values[2])&&values[3]&&!follow_value(values[3]),"a setting of another type is off");
+	scheck(values[0]&&follow_value(FOLLOW_KEY_HANDOFF,values[0]),"true switches a setting on");
+	scheck(values[1]&&!follow_value(scan,values[1]),"a false setting is off");
+	scheck(values[2]&&!follow_value(scan,values[2])&&values[3]&&!follow_value(scan,values[3]),"a setting of another type is off");
 	for(size_t i=0;i<sizeof(values)/sizeof(*values);i++)ipcbus_value_free(values[i]);
 
 	close(fd);

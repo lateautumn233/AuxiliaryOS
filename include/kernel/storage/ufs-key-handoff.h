@@ -13,9 +13,9 @@
  *
  * Version 2 makes it a 64 KiB region (the _CRS memory resource covers all of it): the first page as
  * before, then from write_offset the write_count ranges of userdata the next OS may write, in data units
- * from the partition start, sorted and disjoint. Only with qcom_ufs.key_handoff_write=1 or next-os-write
- * as well does AuxiliaryOS fill them, with the blocks of the pinned VHDX files it mapped on /android-data
- * after checking each with its own f2fs reader; none means userdata stays read-only.
+ * from the partition start, sorted and disjoint. Unless qcom_ufs.key_handoff_write=0 or next-os-write is
+ * off, AuxiliaryOS fills them with the blocks of the pinned VHDX files it mapped on /data after checking
+ * each with its own f2fs reader; none means userdata stays read-only.
  *
  * Layout (little endian), shared with the UFS miniport of winvdisks on Windows.
  */

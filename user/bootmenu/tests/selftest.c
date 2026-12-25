@@ -502,11 +502,11 @@ static void test_vhdmap_image_limits(void){
 	char image[BOOTMENU_IMAGE_MAX],source[BOOTMENU_TEXT_MAX];
 	char oversize[BOOTMENU_IMAGE_MAX+64U];
 	size_t prefix;
-	check(bootmenu_vhdmap_parse("sda10 /android-data/auxos/disks/win11.vhdx\n",
+	check(bootmenu_vhdmap_parse("sda10 /data/auxos/disks/win11.vhdx\n",
 		image,sizeof(image),source,sizeof(source))==0&&
 		!strcmp(image,"/auxos/disks/win11.vhdx"),
 		"vhdmap parses an Android-data disk image path");
-	prefix=(size_t)snprintf(oversize,sizeof(oversize),"sda10 /android-data/");
+	prefix=(size_t)snprintf(oversize,sizeof(oversize),"sda10 /data/");
 	memset(oversize+prefix,'x',BOOTMENU_IMAGE_MAX);
 	oversize[prefix+BOOTMENU_IMAGE_MAX]=0;
 	errno=0;

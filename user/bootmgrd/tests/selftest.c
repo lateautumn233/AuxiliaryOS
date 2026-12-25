@@ -1521,13 +1521,13 @@ static void test_boot_image(void){
 			char file[128],oversize[BOOTMENU_IMAGE_MAX+64U];
 			FILE*fp;
 			snprintf(file,sizeof(file),"%s/dm-1",dir);
-			if((fp=fopen(file,"w"))){fputs("sda10 /android-data/auxos/disks/copy.vhdx\n",fp);fclose(fp);}
+			if((fp=fopen(file,"w"))){fputs("sda10 /data/auxos/disks/copy.vhdx\n",fp);fclose(fp);}
 			snprintf(file,sizeof(file),"%s/vdisk00",dir);
-			if((fp=fopen(file,"w"))){fputs("sda10 /android-data/auxos/disks/vcopy.vhdx\n",fp);fclose(fp);}
+			if((fp=fopen(file,"w"))){fputs("sda10 /data/auxos/disks/vcopy.vhdx\n",fp);fclose(fp);}
 			snprintf(file,sizeof(file),"%s/dm-2",dir);
 			memset(oversize,'a',BOOTMENU_IMAGE_MAX);
 			oversize[BOOTMENU_IMAGE_MAX]=0;
-			if((fp=fopen(file,"w"))){fprintf(fp,"sda10 /android-data/%s\n",oversize);fclose(fp);}
+			if((fp=fopen(file,"w"))){fprintf(fp,"sda10 /data/%s\n",oversize);fclose(fp);}
 			memset(&item,0,sizeof(item));
 			item.mode=BOOT_ITEM_EFI;
 			strlcpy(item.extra.efi.path,"fat://[block:kernel:dm-1p1]/EFI/Microsoft/Boot/bootmgfw.efi",

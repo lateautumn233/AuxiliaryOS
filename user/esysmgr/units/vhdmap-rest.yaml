@@ -14,5 +14,5 @@ service:
   console: log
   actions:
     start:
-      command: /bin/vhdmap --scan=/android-data --depth 1 --wait 1 --boot
+      command: /bin/vhdmap --scan=/data --depth 1 --wait 1 --boot
       user: root

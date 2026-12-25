@@ -28,7 +28,7 @@ struct optical_super;
 #include<string.h>
 
 /* Where the read-only userdata is mounted, and the generic interface that unlocks CE. */
-#define FBE_ROOT "/android-data"
+#define FBE_ROOT "/data"
 #define FBE_PIN_MAX 32U
 
 /* Program the metadata key into one ICE slot and expose userdata as a view with

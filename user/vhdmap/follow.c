@@ -28,28 +28,33 @@ typedef struct follower{
 	bool settings;          /* to be read again */
 	bool look;              /* the files may have changed: scan if vhdx-scan is on */
 	bool scan;              /* asked for by a Scan */
-	bool warned;
 	unsigned retries;
 }follower;
 
-bool follow_resolve(bool wanted[FOLLOW_OPTIONS]){
-	if(!wanted[FOLLOW_NEXT_OS_WRITE]||wanted[FOLLOW_KEY_HANDOFF])return true;
-	wanted[FOLLOW_NEXT_OS_WRITE]=false;
-	return false;
-}
+/* As the kernel has them without a boot parameter. */
+static const bool defaults[FOLLOW_OPTIONS]={[FOLLOW_VHDX_SCAN]=true,[FOLLOW_NEXT_OS_WRITE]=true};
 
-bool follow_value(const ipcbus_value*value){
+bool follow_value(unsigned option,const ipcbus_value*value){
 	bool on=false;
-	return value&&ipcbus_value_as_bool(value,&on)&&on;
+	if(!value)return defaults[option];
+	return ipcbus_value_as_bool(value,&on)&&on;
 }
 
-/* Off unless confd says true. */
-static bool setting(int bus,const char*name){
+static bool setting(int bus,unsigned option){
 	char path[CONF_PATH_MAX];
 	ipcbus_value*value=NULL;
-	snprintf(path,sizeof(path),SETTINGS "/%s",name);
-	bool on=!conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&value)&&follow_value(value);
+	snprintf(path,sizeof(path),SETTINGS "/%s",names[option]);
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&value))value=NULL;
+	bool on=follow_value(option,value);
 	ipcbus_value_free(value);
+	return on;
+}
+
+bool follow_scan_setting(void){
+	int bus=ipcbus_create();
+	if(bus<0)return defaults[FOLLOW_VHDX_SCAN];
+	bool on=setting(bus,FOLLOW_VHDX_SCAN);
+	(void)ipcbus_destroy(bus);
 	return on;
 }
 
@@ -67,14 +72,14 @@ static int choose(int bus,const char*name,bool on){
 	return r;
 }
 
-/* Off before on, and the write after the keys it needs; true when one was busy. */
+/*
+ * Off before on, and the write after the keys it needs: the kernel refuses it without them, which
+ * a boot parameter may have switched on. True when one was busy.
+ */
 static bool apply_settings(follower*f){
 	static const uint8_t off[]={FOLLOW_NEXT_OS_WRITE,FOLLOW_KEY_HANDOFF,FOLLOW_VHDX_SCAN};
 	bool wanted[FOLLOW_OPTIONS],busy=false;
-	for(unsigned i=0;i<FOLLOW_OPTIONS;i++)wanted[i]=setting(f->bus,names[i]);
-	bool complete=follow_resolve(wanted);
-	if(!complete&&!f->warned)aux_log(AUX_LOG_WARN,TAG,SETTINGS "/next-os-write needs key-handoff: stays off");
-	f->warned=!complete;
+	for(unsigned i=0;i<FOLLOW_OPTIONS;i++)wanted[i]=setting(f->bus,i);
 	for(unsigned i=0;i<2U*FOLLOW_OPTIONS;i++){
 		bool on=i>=FOLLOW_OPTIONS;
 		unsigned which=off[on?2U*FOLLOW_OPTIONS-1U-i:i];
@@ -120,6 +125,8 @@ static void on_object(int bus,int sub,const ipcbus_message*m,void*userdata){
 	if(!reason)return;
 	if(!strcmp(reason,"scan"))f->scan=true;
 	else if(option&&!strcmp(option,names[FOLLOW_VHDX_SCAN]))f->look=true;
+	/* With the keys switched on, the write may go on as well. */
+	else if(option&&!strcmp(option,names[FOLLOW_KEY_HANDOFF]))f->settings=true;
 	else if(!strcmp(reason,"state")){
 		/* Unlocked, or a handoff was given up: what was refused meanwhile may go now. */
 		f->settings=f->look=true;
