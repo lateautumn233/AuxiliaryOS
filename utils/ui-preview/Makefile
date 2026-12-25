@@ -1,0 +1,163 @@
+# Host (Linux, glibc) build of the AuxiliaryOS LVGL front ends for browser preview.
+#
+#   make -C utils/ui-preview                       build every preview
+#   make -C utils/ui-preview run APP=settings      build and serve one
+#   make -C utils/ui-preview run APP=desktop-shell ARGS='--size 1920x1080 -- --mode mobile'
+#
+# Objects go to $(OUT), outside the source tree; the kernel build is untouched.
+
+TOP    := $(abspath $(CURDIR)/../..)
+OUT    ?= $(abspath $(TOP)/../out/ui-preview)
+CC     ?= gcc
+APP    ?= settings
+ARGS   ?=
+# Every app with a desktop entry, built the same way: its directory's sources, main() in main.c.
+# Not yet: boot-config and registry-editor need hivex, uefi-dxe-load needs -fshort-wchar
+# (which glibc's wchar functions do not take), lvgl-benchmark needs its generated scene table,
+# calculator and xml-demo need the Lua and JavaScript runtimes.
+UNSUPPORTED_APPS := settings boot-config registry-editor uefi-dxe-load lvgl-benchmark \
+	calculator xml-demo
+GENERIC_APPS := $(filter-out $(UNSUPPORTED_APPS),$(notdir $(patsubst %/,%,$(dir $(wildcard $(TOP)/user/*/*.desktop)))))
+APPS   := settings desktop-shell $(GENERIC_APPS)
+.DEFAULT_GOAL := all
+
+CFLAGS := -std=gnu2x -g -O1 -w -fno-strict-aliasing -fno-common \
+	'-DPREVIEW_FONT_DIR="$(TOP)/user/gui/fonts"' \
+	'-DPREVIEW_WEB_DEFAULT="$(TOP)/utils/ui-preview/web"' \
+	-D_GNU_SOURCE -DUSER -DUI_PREVIEW \
+	-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+	-DFT2_BUILD_LIBRARY \
+	'-DFT_CONFIG_OPTIONS_H="lvgl/src/libs/freetype/ftoption.h"' \
+	'-DFT_CONFIG_MODULES_H="lvgl/src/libs/freetype/ftmodule.h"' \
+	-include $(TOP)/include/generated/autoconf.h \
+	-include $(TOP)/utils/ui-preview/shim.h \
+	-I$(TOP)/utils/ui-preview \
+	-I$(TOP)/libs/lvgl -I$(TOP)/libs/lvgl/src \
+	-I$(TOP)/libs/freetype2/upstream/include -I$(TOP)/libs/freetype2/upstream/src \
+	-I$(TOP)/libs/mxml -I$(TOP)/libs/nanosvg/upstream/src -I$(TOP)/libs/stb/upstream \
+	-I$(TOP)/libs/libtsm/src/tsm -I$(TOP)/libs/libtsm/src/shared -I$(TOP)/libs/libtsm/external \
+	-I$(TOP)/libs/cjson/upstream -I$(TOP)/user/busctl -I$(TOP)/user/libbcdedit \
+	-I$(TOP)/libs/lvgl/src/libs/lodepng -I$(TOP)/libs/lvgl/src/libs/tjpgd \
+	-I$(TOP)/libs/mbedtls/upstream/include \
+	-I$(TOP)/include -I$(TOP)/user -I$(TOP)/libs \
+	-idirafter $(TOP)/include/stdc -idirafter $(TOP)/include/arch \
+	-idirafter $(TOP)/include/arch/arm64
+# Every window an application makes goes through the preview's window manager.
+REDIRECT := -Daux_lv_window_create=preview_window_create \
+	-include $(TOP)/utils/ui-preview/redirect.h
+LDLIBS := -lm -lpthread
+
+lvgl-src := $(TOP)/libs/lvgl/src
+lvgl-sources := $(shell find $(lvgl-src) -name '*.c' \
+	! -path '$(lvgl-src)/drivers/*' ! -path '$(lvgl-src)/libs/*' \
+	! -name 'lv_freertos.c' ! -name 'lv_rtthread.c' ! -name 'lv_windows.c' \
+	! -name 'lv_cmsis_rtos2.c' ! -name 'lv_mqx.c' | sort) \
+	$(wildcard $(lvgl-src)/libs/bin_decoder/*.c) \
+	$(wildcard $(lvgl-src)/libs/freetype/*.c) \
+	$(wildcard $(lvgl-src)/libs/fsdrv/lv_fs_memfs.c) \
+	$(wildcard $(lvgl-src)/libs/lodepng/*.c) \
+	$(wildcard $(lvgl-src)/libs/tjpgd/*.c)
+
+ft-root := $(TOP)/libs/freetype2/upstream/src
+ft-sources := $(ft-root)/base/ftbase.c $(ft-root)/base/ftbitmap.c \
+	$(ft-root)/base/ftdebug.c $(ft-root)/base/ftglyph.c $(ft-root)/base/ftinit.c \
+	$(ft-root)/base/ftmm.c $(ft-root)/sfnt/sfnt.c $(ft-root)/smooth/smooth.c \
+	$(ft-root)/truetype/truetype.c
+
+gui-sources := $(filter-out $(TOP)/user/gui/lvgl-script-ui.c,\
+	$(wildcard $(TOP)/user/gui/*.c))
+misc-sources := $(wildcard $(TOP)/libs/mxml/mxml-*.c) $(TOP)/libs/nanosvg/nanosvg.c \
+	$(wildcard $(TOP)/user/libconf/*.c) $(TOP)/libc/extend/ipcbus-value.c \
+	$(TOP)/user/libmime/mime.c \
+	$(TOP)/user/app-launcher/association.c $(TOP)/user/app-launcher/posix-backend.c \
+	$(TOP)/user/app-launcher/registry.c \
+	$(TOP)/user/gui/fonts/liberation_sans_lat_ttf.c \
+	$(TOP)/user/gui/fonts/liberation_mono_lat_ttf.c \
+	$(TOP)/user/notification/client.c $(TOP)/user/notification/protocol.c \
+	$(TOP)/user/app-title.c $(TOP)/user/atomic-write.c \
+	$(wildcard $(TOP)/libs/libtsm/src/tsm/*.c) $(TOP)/libs/libtsm/src/shared/shl-htable.c \
+	$(TOP)/libs/libtsm/external/wcwidth/wcwidth.c \
+	$(TOP)/libs/cjson/upstream/cJSON.c $(TOP)/user/busctl/value.c
+preview-sources := $(TOP)/utils/ui-preview/server.c $(TOP)/utils/ui-preview/stubs.c \
+	$(TOP)/utils/ui-preview/fonts.c $(TOP)/utils/ui-preview/remap.c \
+	$(TOP)/utils/ui-preview/imaged.c \
+	$(TOP)/user/gui/tests/window-fake.c
+
+# What the image installs under /usr/share, staged for remap.c as initramfs/Makefile does.
+ROOT := $(OUT)/root
+desktop-entries := $(wildcard $(TOP)/user/*/*.desktop)
+theme-icons := $(filter-out $(TOP)/data/icons/lvgl-benchmark.svg,$(wildcard $(TOP)/data/icons/*.svg))
+$(OUT)/root.stamp: $(desktop-entries) $(theme-icons)
+	@mkdir -p $(ROOT)/usr/share/auxiliaryos/apps $(ROOT)/usr/share/icons/auxiliaryos
+	@cp $(desktop-entries) $(ROOT)/usr/share/auxiliaryos/apps/
+	@cp $(theme-icons) $(ROOT)/usr/share/icons/auxiliaryos/
+	@touch $@
+CFLAGS += '-DPREVIEW_ROOT="$(ROOT)"'
+LDFLAGS += -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=fopen -Wl,--wrap=stat -Wl,--wrap=access \
+	-Wl,--wrap=gui_image_client_attach -Wl,--wrap=gui_image_client_detach -Wl,--wrap=execv \
+	-Wl,--wrap=reboot \
+	$(foreach f,scene_tasks activate minimize restore_or_minimize close show_desktop send_key \
+		inject_key watch set_workarea attach_shell,-Wl,--wrap=gui_wm_client_$(f))
+
+obj = $(patsubst $(TOP)/%.c,$(OUT)/%.o,$(1))
+common-objs := $(call obj,$(lvgl-sources) $(ft-sources) $(gui-sources) $(misc-sources) $(preview-sources))
+
+# Per application: its sources, the one holding main().
+app-settings-sources := $(filter-out %/main.c,$(wildcard $(TOP)/user/settings/*.c))
+app-settings-main := $(TOP)/user/settings/main.c
+app-settings-entry := main
+app-desktop-shell-sources := $(filter-out %/lvgl-main.c %/app-principal.c,\
+	$(wildcard $(TOP)/user/desktop-shell/*.c))
+app-desktop-shell-main := $(TOP)/user/desktop-shell/lvgl-main.c
+app-desktop-shell-entry := desktop_shell_main
+$(foreach app,$(GENERIC_APPS),\
+	$(eval app-$(app)-sources := $(filter-out %/main.c,$(wildcard $(TOP)/user/$(app)/*.c)))\
+	$(eval app-$(app)-main := $(TOP)/user/$(app)/main.c)\
+	$(eval app-$(app)-entry := main))
+# Sources an app takes from elsewhere, as its own Makefile lists them.
+app-mount-manager-sources += $(TOP)/user/toolbox/mount_table.c
+app-file-manager-sources += $(TOP)/user/file-tree.c
+app-abootimg-sources += $(TOP)/libs/mbedtls/upstream/library/sha256.c \
+	$(TOP)/libs/mbedtls/upstream/library/platform_util.c
+
+# Sources whose windows go through the preview; lvgl-window.c defines the real call.
+redirected = $(filter-out $(OUT)/libs/% $(OUT)/user/gui/lvgl-window.o $(OUT)/utils/%,$(1))
+
+$(OUT)/%.o: $(TOP)/%.c
+	@mkdir -p $(@D)
+	@echo "  CC  $*"
+	@$(CC) $(CFLAGS) $(if $(call redirected,$@),$(REDIRECT)) -MMD -c $< -o $@
+
+$(OUT)/libs/lvgl/src/libs/tjpgd/tjpgd.o: $(TOP)/libs/lvgl/src/libs/tjpgd/tjpgd.c
+	@mkdir -p $(@D)
+	@echo "  CC  tjpgd"
+	@$(CC) $(CFLAGS) -DLV_USE_TJPGD=1 -MMD -c $< -o $@
+
+define app-rules
+$(OUT)/apps/$(1)/main.o: $$(app-$(1)-main)
+	@mkdir -p $$(@D)
+	@echo "  CC  $(1) (main)"
+	@$$(CC) $$(CFLAGS) $$(REDIRECT) -D$$(app-$(1)-entry)=app_main -Daux_lv_app_run=preview_app_run -MMD -c $$< -o $$@
+
+$(OUT)/apps/$(1)/preview.o: $(TOP)/utils/ui-preview/preview.c
+	@mkdir -p $$(@D)
+	@echo "  CC  preview ($(1))"
+	@$$(CC) $$(CFLAGS) '-DPREVIEW_APP_NAME="$(1)"' -MMD -c $$< -o $$@
+
+$(OUT)/preview-$(1): $(OUT)/apps/$(1)/preview.o $(OUT)/apps/$(1)/main.o \
+		$$(call obj,$$(app-$(1)-sources)) $$(common-objs) | $(OUT)/root.stamp
+	@echo "  LD  $$@"
+	@$$(CC) $$(LDFLAGS) -o $$@ $$(filter %.o,$$^) $$(LDLIBS)
+endef
+$(foreach app,$(APPS),$(eval $(call app-rules,$(app))))
+
+all: $(addprefix $(OUT)/preview-,$(APPS))
+
+run: $(OUT)/preview-$(APP)
+	$(OUT)/preview-$(APP) $(ARGS)
+
+clean:
+	rm -rf $(OUT)
+
+.PHONY: all run clean
+-include $(shell find $(OUT) -name '*.d' 2>/dev/null)

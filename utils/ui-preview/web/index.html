@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AuxiliaryOS UI preview</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+	html,body{margin:0;height:100%;background:#1b1b1f;color:#c8c8d0;font:13px/1.4 system-ui,sans-serif}
+	body{display:flex;flex-direction:column}
+	header{display:flex;gap:16px;align-items:center;padding:6px 12px;background:#26262b;border-bottom:1px solid #000}
+	header b{color:#fff}
+	#status{margin-left:auto}
+	#status.bad{color:#ff7b72}
+	#stage{flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;padding:12px}
+	canvas{background:#000;box-shadow:0 4px 24px #0008;image-rendering:auto;touch-action:none;outline:none}
+	label{display:flex;gap:4px;align-items:center;cursor:pointer}
+	button{background:#3a3a42;color:#e0e0e8;border:1px solid #55555f;border-radius:4px;padding:2px 10px;cursor:pointer}
+</style>
+</head>
+<body>
+<header>
+	<b id="title">AuxiliaryOS preview</b>
+	<span id="meta"></span>
+	<label><input type="checkbox" id="fit" checked> fit</label>
+	<label><input type="checkbox" id="onetoone"> 1:1</label>
+	<button id="back" title="KEY_BACK (Android-style back)">Back</button>
+	<button id="shot" title="Save the current frame as PNG">PNG</button>
+	<span id="status">connecting…</span>
+</header>
+<div id="stage"><canvas id="screen" tabindex="0" width="1" height="1"></canvas></div>
+<script>
+"use strict";
+const canvas = document.getElementById("screen");
+const context = canvas.getContext("2d");
+const statusLine = document.getElementById("status");
+const fit = document.getElementById("fit");
+const oneToOne = document.getElementById("onetoone");
+let boot = null, sequence = -1, lastPresent = 0, frames = 0;
+
+/* KeyboardEvent.code -> Linux KEY_* */
+const KEYS = {
+	Escape:1, Digit1:2, Digit2:3, Digit3:4, Digit4:5, Digit5:6, Digit6:7, Digit7:8, Digit8:9, Digit9:10,
+	Digit0:11, Minus:12, Equal:13, Backspace:14, Tab:15,
+	KeyQ:16, KeyW:17, KeyE:18, KeyR:19, KeyT:20, KeyY:21, KeyU:22, KeyI:23, KeyO:24, KeyP:25,
+	BracketLeft:26, BracketRight:27, Enter:28, ControlLeft:29,
+	KeyA:30, KeyS:31, KeyD:32, KeyF:33, KeyG:34, KeyH:35, KeyJ:36, KeyK:37, KeyL:38,
+	Semicolon:39, Quote:40, Backquote:41, ShiftLeft:42, Backslash:43,
+	KeyZ:44, KeyX:45, KeyC:46, KeyV:47, KeyB:48, KeyN:49, KeyM:50,
+	Comma:51, Period:52, Slash:53, ShiftRight:54, NumpadMultiply:55, AltLeft:56, Space:57, CapsLock:58,
+	F1:59, F2:60, F3:61, F4:62, F5:63, F6:64, F7:65, F8:66, F9:67, F10:68,
+	F11:87, F12:88, NumpadEnter:96, ControlRight:97, AltRight:100,
+	Home:102, ArrowUp:103, PageUp:104, ArrowLeft:105, ArrowRight:106, End:107, ArrowDown:108,
+	PageDown:109, Insert:110, Delete:111, MetaLeft:125, MetaRight:126,
+};
+
+/* Events are sent one at a time, newest motion replacing an unsent one. */
+const pending = [];
+let sending = false;
+function post(t, x, y, c, v) {
+	const event = {t, x: Math.round(x), y: Math.round(y), c: c|0, v: v|0};
+	const last = pending[pending.length - 1];
+	if (t === "m" && last && last.t === "m") pending[pending.length - 1] = event;
+	else pending.push(event);
+	pump();
+}
+async function pump() {
+	if (sending) return;
+	sending = true;
+	while (pending.length) {
+		const e = pending.shift();
+		try { await fetch(`/ev?t=${e.t}&x=${e.x}&y=${e.y}&c=${e.c}&v=${e.v}`); } catch (_) { break; }
+	}
+	sending = false;
+}
+
+function position(event) {
+	const rect = canvas.getBoundingClientRect();
+	return [(event.clientX - rect.left) * canvas.width / rect.width,
+	        (event.clientY - rect.top) * canvas.height / rect.height];
+}
+canvas.addEventListener("pointermove", e => { const [x, y] = position(e); post("m", x, y); });
+canvas.addEventListener("pointerdown", e => {
+	canvas.focus();
+	canvas.setPointerCapture(e.pointerId);
+	const [x, y] = position(e);
+	post("m", x, y);
+	post("d", x, y);
+});
+canvas.addEventListener("pointerup", e => { const [x, y] = position(e); post("u", x, y); });
+canvas.addEventListener("pointercancel", e => { const [x, y] = position(e); post("u", x, y); });
+canvas.addEventListener("wheel", e => {
+	e.preventDefault();
+	const [x, y] = position(e);
+	post("w", x, y, 0, e.deltaY > 0 ? -1 : 1);
+}, {passive: false});
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+function key(down) {
+	return e => {
+		const code = KEYS[e.code];
+		if (code === undefined) return;
+		e.preventDefault();
+		post(down ? "k" : "K", 0, 0, code, 0);
+	};
+}
+canvas.addEventListener("keydown", key(true));
+canvas.addEventListener("keyup", key(false));
+document.getElementById("back").onclick = () => { post("k", 0, 0, 158, 0); post("K", 0, 0, 158, 0); canvas.focus(); };
+document.getElementById("shot").onclick = () => {
+	const link = document.createElement("a");
+	link.download = `${document.title.split(" ")[0]}-${sequence}.png`;
+	link.href = canvas.toDataURL("image/png");
+	link.click();
+};
+
+function layout() {
+	if (oneToOne.checked) {
+		canvas.style.width = canvas.width + "px";
+		canvas.style.height = canvas.height + "px";
+	} else if (fit.checked) {
+		const stage = document.getElementById("stage");
+		const scale = Math.min((stage.clientWidth - 24) / canvas.width,
+		                       (stage.clientHeight - 24) / canvas.height);
+		canvas.style.width = Math.floor(canvas.width * scale) + "px";
+		canvas.style.height = Math.floor(canvas.height * scale) + "px";
+	} else {
+		canvas.style.width = canvas.style.height = "";
+	}
+}
+fit.onchange = oneToOne.onchange = layout;
+addEventListener("resize", layout);
+
+async function frame() {
+	try {
+		const response = await fetch(`/frame?seq=${sequence}`);
+		if (response.status === 200) {
+			const width = +response.headers.get("X-Width");
+			const height = +response.headers.get("X-Height");
+			sequence = +response.headers.get("X-Seq");
+			const data = new Uint8ClampedArray(await response.arrayBuffer());
+			if (canvas.width !== width || canvas.height !== height) {
+				canvas.width = width;
+				canvas.height = height;
+				layout();
+			}
+			context.putImageData(new ImageData(data, width, height), 0, 0);
+			frames++;
+			lastPresent = performance.now();
+			statusLine.className = "";
+			statusLine.textContent = `${width}×${height}  frame ${sequence}`;
+			return setTimeout(frame, 0);
+		}
+		setTimeout(frame, 20);
+	} catch (_) {
+		statusLine.className = "bad";
+		statusLine.textContent = "disconnected, waiting for rebuild…";
+		setTimeout(frame, 500);
+	}
+}
+
+/* A restarted preview has a new boot id: reload to start from its first frame. */
+async function watch() {
+	try {
+		const info = await (await fetch("/info")).json();
+		if (boot !== null && info.boot !== boot) return location.reload();
+		if (boot === null) {
+			boot = info.boot;
+			document.title = `${info.app} · AuxiliaryOS preview`;
+			document.getElementById("meta").textContent =
+				`${info.app}  output ${info.width}×${info.height} @ ${info.dpi} dpi`;
+		}
+		document.getElementById("title").textContent = info.title || info.app;
+	} catch (_) {}
+	setTimeout(watch, 700);
+}
+watch();
+frame();
+</script>
+</body>
+</html>
