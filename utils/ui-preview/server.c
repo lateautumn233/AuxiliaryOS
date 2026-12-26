@@ -30,12 +30,19 @@
 static int listen_fd=-1;
 static preview_server_ops server_ops;
 
+/* PREVIEW_BIND_ALL set and not "0": listen on every interface, not just loopback. */
+bool preview_server_bind_all(void){
+	const char*value=getenv("PREVIEW_BIND_ALL");
+	return value&&value[0]&&strcmp(value,"0");
+}
+#define bind_all preview_server_bind_all
+
 int preview_server_start(const preview_server_ops*ops,int port){
 	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons((uint16_t)port)};
 	int one=1;
 	server_ops=*ops;
 	address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-	if(getenv("PREVIEW_BIND_ALL"))address.sin_addr.s_addr=htonl(INADDR_ANY);
+	if(bind_all())address.sin_addr.s_addr=htonl(INADDR_ANY);
 	if((listen_fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0)return -1;
 	(void)setsockopt(listen_fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
 	if(bind(listen_fd,(struct sockaddr*)&address,sizeof(address))<0||listen(listen_fd,16)<0){

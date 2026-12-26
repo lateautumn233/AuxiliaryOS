@@ -17,6 +17,13 @@ utils/ui-preview/dev.sh settings
 `include/`, LVGL or this directory rebuilds and restarts; the page reloads by
 itself. A failed build prints its errors and keeps waiting.
 
+`dev.sh` listens on every interface (0.0.0.0) so the page can be opened from
+another machine directly, which is much faster than a forwarded port. There is
+no login: anyone who reaches the port can drive the apps, the Terminal app
+included, which runs a shell on this host. `LOCAL=1 utils/ui-preview/dev.sh ...`
+keeps it to loopback; running a `preview-APP` binary directly (as `shot.sh`
+does) also stays on loopback unless `PREVIEW_BIND_ALL=1`.
+
 More targets:
 
 ```sh
@@ -35,7 +42,7 @@ Options before `--` belong to the preview:
 | `--form-factor desktop\|tablet\|handheld` | form factor reported by the output |
 | `--cutout X,Y,W,H[;...]` | panel cutouts, reported in the output's safe area and masked black |
 | `--corner-radius R\|TL,TR,BR,BL` | rounded panel corners, reported and masked likewise |
-| `--port N` | HTTP port, default 8765 (`PREVIEW_BIND_ALL=1` listens on all interfaces) |
+| `--port N` | HTTP port, default 8765 (`PREVIEW_BIND_ALL=1` listens on all interfaces; `dev.sh` sets it unless `LOCAL=1`) |
 
 ### Warsaw panel
 

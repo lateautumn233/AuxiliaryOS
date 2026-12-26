@@ -1239,8 +1239,9 @@ int main(int argc,char**argv){
 		}
 		preview_bus_watch(preview_server_fd());
 		if((present_wake=eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC))>=0)preview_bus_watch(present_wake);
-		fprintf(stderr,"preview: %s on http://127.0.0.1:%d/ (%ux%u @ %u dpi)\n",
-			PREVIEW_APP_NAME,port,output_width,output_height,output_dpi);
+		fprintf(stderr,"preview: %s on http://%s:%d/ (%ux%u @ %u dpi)\n",
+			PREVIEW_APP_NAME,preview_server_bind_all()?"0.0.0.0":"127.0.0.1",port,
+			output_width,output_height,output_dpi);
 	}
 	/* The application parses its own options from the start: 0 makes glibc reinitialise. */
 	optind=0;

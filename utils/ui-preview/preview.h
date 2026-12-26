@@ -29,6 +29,7 @@ extern void preview_server_poll(int timeout_ms);
 /* Answers frame requests left waiting once a newer frame is there, or their time is up. */
 extern void preview_server_flush(void);
 extern int preview_server_fd(void);
+extern bool preview_server_bind_all(void);
 /* Adds fd to what wakes a wait on the stub GUI bus (stubs.c). */
 extern void preview_bus_watch(int fd);
 
