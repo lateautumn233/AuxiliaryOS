@@ -38,6 +38,8 @@ const fit = document.getElementById("fit");
 const oneToOne = document.getElementById("onetoone");
 const half = document.getElementById("half");
 let boot = null, sequence = -1, lastPresent = 0, frames = 0;
+/* Frames shown in the last second: [time, ms from request to pixels, bytes]. */
+const recent = [];
 /* Output pixels per canvas pixel: 2 while the page shows the output at well under its size. */
 let scale = 1, outputWidth = 0, outputHeight = 0;
 function wantedScale() {
@@ -145,6 +147,7 @@ async function frame() {
 		const want = wantedScale();
 		if (want !== scale) { scale = want; sequence = -1; }
 		const response = await fetch(`/frame?seq=${sequence}&s=${scale}&wait=1`);
+		const asked = performance.now();
 		if (response.status === 200) {
 			const width = +response.headers.get("X-Width");
 			const height = +response.headers.get("X-Height");
@@ -159,8 +162,13 @@ async function frame() {
 			if (w && h) context.putImageData(new ImageData(data, w, h), x, y);
 			frames++;
 			lastPresent = performance.now();
+			recent.push([lastPresent, lastPresent - asked, data.length]);
+			while (recent.length && recent[0][0] < lastPresent - 1000) recent.shift();
+			const fetchMs = recent.reduce((sum, r) => sum + r[1], 0) / recent.length;
+			const kb = recent.reduce((sum, r) => sum + r[2], 0) / 1024;
 			statusLine.className = "";
-			statusLine.textContent = `${width * scale}×${height * scale}${scale > 1 ? " (½)" : ""}  frame ${sequence}`;
+			statusLine.textContent = `${width * scale}×${height * scale}${scale > 1 ? " (½)" : ""}  ` +
+				`${recent.length} fps  ${fetchMs.toFixed(0)} ms receive+draw  ${kb.toFixed(0)} KB/s`;
 			return setTimeout(frame, 0);
 		}
 		/* The server held the request until a frame or its time was up: ask again at once. */
