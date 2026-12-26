@@ -12,8 +12,8 @@ CC     ?= gcc
 APP    ?= settings
 ARGS   ?=
 # Every app with a desktop entry, built the same way: its directory's sources, main() in main.c.
-# Not yet: lvgl-benchmark needs its generated scene table, calculator its own Lua and JavaScript glue.
-UNSUPPORTED_APPS := settings lvgl-benchmark \
+# Not yet: calculator needs its own Lua and JavaScript glue.
+UNSUPPORTED_APPS := settings \
 	calculator
 GENERIC_APPS := $(filter-out $(UNSUPPORTED_APPS),$(notdir $(patsubst %/,%,$(dir $(wildcard $(TOP)/user/*/*.desktop)))))
 APPS   := settings desktop-shell $(GENERIC_APPS)
@@ -84,7 +84,8 @@ preview-sources := $(TOP)/utils/ui-preview/server.c $(TOP)/utils/ui-preview/stub
 # What the image installs under /usr/share, staged for remap.c as initramfs/Makefile does.
 ROOT := $(OUT)/root
 desktop-entries := $(wildcard $(TOP)/user/*/*.desktop)
-theme-icons := $(filter-out $(TOP)/data/icons/lvgl-benchmark.svg,$(wildcard $(TOP)/data/icons/*.svg))
+# Every theme icon: initramfs/Makefile leaves out lvgl-benchmark.svg only because kifs carries it.
+theme-icons := $(wildcard $(TOP)/data/icons/*.svg)
 $(OUT)/root.stamp: $(desktop-entries) $(theme-icons)
 	@mkdir -p $(ROOT)/usr/share/auxiliaryos/apps $(ROOT)/usr/share/icons/auxiliaryos
 	@cp $(desktop-entries) $(ROOT)/usr/share/auxiliaryos/apps/
@@ -151,6 +152,13 @@ $(OUT)/libs/lua/%.o: $(TOP)/libs/lua/%.c
 	@$(CC) -std=gnu11 -g -O2 -w -DLUA_USE_POSIX -MMD -c $< -o $@
 $(call obj,$(script-sources)): CFLAGS += -I$(TOP)/libs/lua/upstream -I$(TOP)/libs/quickjs/upstream
 app-xml-demo-sources += $(quickjs-sources) $(lua-sources) $(script-sources) $(TOP)/user/xml-demo/assets.S
+# LVGL Benchmark draws the LVGL demo's cogwheels; its own lv_conf.h (the shared one plus three
+# Montserrat sizes) must come before the shared one for its files and those images.
+lvgl-benchmark-images := $(addprefix $(TOP)/libs/lvgl/demos/benchmark/assets/img_benchmark_cogwheel_,\
+	$(addsuffix .c,alpha256 argb indexed16 rgb))
+app-lvgl-benchmark-sources += $(lvgl-benchmark-images)
+$(OUT)/user/lvgl-benchmark/%.o $(OUT)/apps/lvgl-benchmark/main.o $(call obj,$(lvgl-benchmark-images)): \
+	CFLAGS := -I$(TOP)/user/lvgl-benchmark $(CFLAGS)
 
 # Sources whose windows go through the preview; lvgl-window.c defines the real call.
 redirected = $(filter-out $(OUT)/libs/% $(OUT)/user/gui/lvgl-window.o $(OUT)/utils/%,$(1))

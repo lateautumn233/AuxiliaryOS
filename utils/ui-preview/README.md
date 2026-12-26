@@ -128,8 +128,8 @@ utils/ui-preview/shot.sh settings 640 255   # PNGs before and after a click, in 
 - Rendering is LVGL's software renderer (as with `AUX_LV_GFX2D=0`); gfx2d/GPU
   paths are not exercised.
 - Apps without a preview build do nothing when tapped (the host prints which).
-  Built: every app with a desktop entry except lvgl-benchmark (generated
-  scene table) and calculator (its own script glue). xml-demo runs its
+  Built: every app with a desktop entry except calculator (its own script
+  glue). lvgl-benchmark runs its scenes on the software renderer. xml-demo runs its
   JavaScript and Lua (QuickJS and Lua built for the host; no native C,
   WebAssembly or Python backends). uefi-dxe-load builds with 16-bit `wchar_t`
   for its own files, as on the device, but finds no UEFI runtime to list.
