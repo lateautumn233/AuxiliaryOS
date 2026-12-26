@@ -69,6 +69,15 @@ int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_c
 	(void)bus,(void)path,(void)name,(void)cb,(void)userdata;
 	return FAKE_HANDLE;
 }
+int ipcbus_create_method_ex(
+	int bus,const char*path,const char*name,uint32_t flags,ipcbus_method_cb cb,void*userdata
+){
+	(void)bus,(void)path,(void)name,(void)flags,(void)cb,(void)userdata;
+	return FAKE_HANDLE;
+}
+/* No call is ever made, so none is cancelled. */
+int ipcbus_method_on_cancel(int method,ipcbus_event_cb callback){(void)method,(void)callback;return 0;}
+uint64_t ipcbus_call_id(const ipcbus_call*call){(void)call;return 0;}
 int ipcbus_create_channel(int bus,const char*path,const char*name){
 	(void)bus,(void)path,(void)name;
 	return FAKE_HANDLE;
@@ -210,6 +219,10 @@ bool ipcbus_peer_admin_or_unit(const ipcbus_message*message,const char*env){
 	(void)message,(void)env;
 	return false;
 }
+bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group){
+	(void)message,(void)group;
+	return false;
+}
 ipcbus_call*ipcbus_defer(ipcbus_call*call){return call;}
 const char*ipcbus_error_name(ipcbus_view value,uint32_t flags,const char**message){
 	(void)value,(void)flags;
@@ -245,6 +258,10 @@ int task_role(pid_t pid){(void)pid;FAIL(ENOENT);}
 int task_role_unit(pid_t pid,char*buffer,size_t size){(void)pid,(void)buffer,(void)size;FAIL(ENOENT);}
 int task_lookup_path_bus(int bus,pid_t pid,char*buffer,size_t size){
 	(void)bus,(void)pid,(void)buffer,(void)size;
+	FAIL(ENOENT);
+}
+int task_lookup_start_bus(int bus,pid_t pid,uint64_t*start_ns){
+	(void)bus,(void)pid,(void)start_ns;
 	FAIL(ENOENT);
 }
 

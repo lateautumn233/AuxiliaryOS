@@ -4,6 +4,7 @@
 #include<gui/tests/window-fake.h>
 #include<gui/wm-client.h>
 #include<gui/shell-prefs.h>
+#include<gui/desktop-entry.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<getopt.h>
@@ -243,15 +244,22 @@ static int receive_message(int fd,preview_message*message,int*passed_fd){
 
 /* ------------------------------------------------------------ stacking */
 
+static void set_focus(preview_window*window);
+
 static int restack_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	preview_window*window=(preview_window*)fake;
-	bool raise=true;
+	bool raise=true,take=false;
 	(void)answer;
 	/* PREVIEW_TRACE=1 names every call an app makes on its windows. */
 	if(getenv("PREVIEW_TRACE"))fprintf(stderr,"preview: window %u %s\n",fake->info.id,method);
 	if(!strcmp(method,"Restack")){
 		(void)window_fake_arg_bool(args,"raise",&raise);
 		window->z=raise?++z_top:--z_bottom;
+	}
+	/* The shell asks to receive keys while its own screen is up (desktop-shell mobile mode). */
+	if(!strcmp(method,"SetKeyboardFocusable")){
+		if(window_fake_arg_bool(args,"take",&take)&&take)set_focus(window);
+		return 0;
 	}
 	return WINDOW_FAKE_UNHANDLED;
 }
@@ -925,6 +933,36 @@ int __wrap_execv(const char*path,char*const argv[]){
 	}
 	(void)prctl(PR_SET_PDEATHSIG,SIGTERM);
 	return __real_execv(target,args);
+}
+
+/*
+ * An unprivileged shell asks desktop-session to start an app by its id. There
+ * is no session here: start the entry's program the way a root shell does, and
+ * execv above turns it into its preview.
+ */
+int __wrap_gui_session_launch_app(const char*display,const char*app){
+	char path[PATH_MAX];
+	gui_desktop_entry*entry;
+	pid_t child;
+	if(!display||!app||strchr(app,'/')){errno=EINVAL;return -1;}
+	snprintf(path,sizeof(path),"%s/usr/share/auxiliaryos/apps/%s.desktop",PREVIEW_ROOT,app);
+	if(!(entry=calloc(1,sizeof(*entry))))return -1;
+	if(gui_desktop_entry_load(entry,path)<0||!entry->program[0]){
+		free(entry);
+		errno=ENOENT;
+		return -1;
+	}
+	child=fork();
+	if(child<0){free(entry);return -1;}
+	if(child==0){
+		char*arguments[]={entry->program,"--display",(char*)display,NULL};
+		(void)setpgid(0,0);
+		(void)setenv("AUXILIARYOS_APPLICATION_ID",app,1);
+		execv(entry->program,arguments);
+		_exit(127);
+	}
+	free(entry);
+	return 0;
 }
 
 static int client_connect(const char*name){

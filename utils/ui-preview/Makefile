@@ -64,15 +64,15 @@ ft-sources := $(ft-root)/base/ftbase.c $(ft-root)/base/ftbitmap.c \
 	$(ft-root)/base/ftmm.c $(ft-root)/sfnt/sfnt.c $(ft-root)/smooth/smooth.c \
 	$(ft-root)/truetype/truetype.c
 
-gui-sources := $(filter-out $(TOP)/user/gui/lvgl-script-ui.c,\
+gui-sources := $(filter-out $(TOP)/user/gui/lvgl-script-ui.c $(TOP)/user/gui/app-principal.c,\
 	$(wildcard $(TOP)/user/gui/*.c))
 misc-sources := $(wildcard $(TOP)/libs/mxml/mxml-*.c) $(TOP)/libs/nanosvg/nanosvg.c \
 	$(wildcard $(TOP)/user/libconf/*.c) $(TOP)/libc/extend/ipcbus-value.c \
 	$(TOP)/user/libmime/mime.c \
 	$(TOP)/user/app-launcher/association.c $(TOP)/user/app-launcher/posix-backend.c \
 	$(TOP)/user/app-launcher/registry.c \
-	$(TOP)/user/gui/fonts/liberation_sans_lat_ttf.c \
-	$(TOP)/user/gui/fonts/liberation_mono_lat_ttf.c \
+	$(TOP)/user/gui/fonts/liberation_sans_lat_ttf.S \
+	$(TOP)/user/gui/fonts/liberation_mono_lat_ttf.S \
 	$(TOP)/user/notification/client.c $(TOP)/user/notification/protocol.c \
 	$(TOP)/user/app-title.c $(TOP)/user/atomic-write.c \
 	$(wildcard $(TOP)/libs/libtsm/src/tsm/*.c) $(TOP)/libs/libtsm/src/shared/shl-htable.c \
@@ -95,11 +95,11 @@ $(OUT)/root.stamp: $(desktop-entries) $(theme-icons)
 CFLAGS += '-DPREVIEW_ROOT="$(ROOT)"'
 LDFLAGS += -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=fopen -Wl,--wrap=stat -Wl,--wrap=access \
 	-Wl,--wrap=gui_image_client_attach -Wl,--wrap=gui_image_client_detach -Wl,--wrap=execv \
-	-Wl,--wrap=reboot -Wl,--wrap=shell_prefs_load \
+	-Wl,--wrap=reboot -Wl,--wrap=shell_prefs_load -Wl,--wrap=gui_session_launch_app \
 	$(foreach f,scene_tasks activate minimize restore_or_minimize close show_desktop send_key \
 		inject_key watch set_workarea attach_shell,-Wl,--wrap=gui_wm_client_$(f))
 
-obj = $(patsubst $(TOP)/%.c,$(OUT)/%.o,$(1))
+obj = $(patsubst $(TOP)/%.S,$(OUT)/%.S.o,$(patsubst $(TOP)/%.c,$(OUT)/%.o,$(1)))
 common-objs := $(call obj,$(lvgl-sources) $(ft-sources) $(gui-sources) $(misc-sources) $(preview-sources))
 
 # Per application: its sources, the one holding main().
@@ -107,7 +107,7 @@ app-settings-sources := $(filter-out %/main.c,$(wildcard $(TOP)/user/settings/*.
 app-settings-main := $(TOP)/user/settings/main.c
 app-settings-entry := main
 app-desktop-shell-sources := $(filter-out %/lvgl-main.c %/app-principal.c,\
-	$(wildcard $(TOP)/user/desktop-shell/*.c))
+	$(wildcard $(TOP)/user/desktop-shell/*.c)) $(TOP)/user/desktop-shell/icons.S
 app-desktop-shell-main := $(TOP)/user/desktop-shell/lvgl-main.c
 app-desktop-shell-entry := desktop_shell_main
 $(foreach app,$(GENERIC_APPS),\
@@ -127,6 +127,15 @@ $(OUT)/%.o: $(TOP)/%.c
 	@mkdir -p $(@D)
 	@echo "  CC  $*"
 	@$(CC) $(CFLAGS) $(if $(call redirected,$@),$(REDIRECT)) -MMD -c $< -o $@
+
+# Embedded data (fonts, icons): .incbin paths are relative to the tree, as in the product build.
+$(OUT)/%.S.o: $(TOP)/%.S
+	@mkdir -p $(@D)
+	@echo "  AS  $*"
+	@$(CC) -Wa,-I$(TOP) -c $< -o $@
+$(OUT)/user/gui/fonts/liberation_sans_lat_ttf.S.o: $(TOP)/user/gui/fonts/liberation_sans_lat.ttf
+$(OUT)/user/gui/fonts/liberation_mono_lat_ttf.S.o: $(TOP)/user/gui/fonts/liberation_mono_lat.ttf
+$(OUT)/user/desktop-shell/icons.S.o: $(wildcard $(TOP)/user/desktop-shell/icons/*.bin)
 
 $(OUT)/libs/lvgl/src/libs/tjpgd/tjpgd.o: $(TOP)/libs/lvgl/src/libs/tjpgd/tjpgd.c
 	@mkdir -p $(@D)

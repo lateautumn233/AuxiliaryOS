@@ -34,6 +34,8 @@
 #define UNIX_PATH_MAX 108
 #endif
 #define memzero(ptr,size) memset((ptr),0,(size))
+/* AuxiliaryOS's libc restarts getopt here; glibc does on optind=0. */
+#define getopt_reset() ((void)(optind=0))
 
 typedef unsigned __int128 uint128_t;
 /* The machine word, as AuxiliaryOS's stdint.h has it for LP64. */
