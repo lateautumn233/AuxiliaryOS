@@ -128,6 +128,9 @@ $(OUT)/%.o: $(TOP)/%.c
 	@echo "  CC  $*"
 	@$(CC) $(CFLAGS) $(if $(call redirected,$@),$(REDIRECT)) -MMD -c $< -o $@
 
+# The compositor and the page server touch every output pixel per frame.
+$(OUT)/utils/ui-preview/server.o: CFLAGS += -O2
+
 # Embedded data (fonts, icons): .incbin paths are relative to the tree, as in the product build.
 $(OUT)/%.S.o: $(TOP)/%.S
 	@mkdir -p $(@D)
@@ -151,7 +154,7 @@ $(OUT)/apps/$(1)/main.o: $$(app-$(1)-main)
 $(OUT)/apps/$(1)/preview.o: $(TOP)/utils/ui-preview/preview.c
 	@mkdir -p $$(@D)
 	@echo "  CC  preview ($(1))"
-	@$$(CC) $$(CFLAGS) '-DPREVIEW_APP_NAME="$(1)"' -MMD -c $$< -o $$@
+	@$$(CC) $$(CFLAGS) -O2 '-DPREVIEW_APP_NAME="$(1)"' -MMD -c $$< -o $$@
 
 $(OUT)/preview-$(1): $(OUT)/apps/$(1)/preview.o $(OUT)/apps/$(1)/main.o \
 		$$(call obj,$$(app-$(1)-sources)) $$(common-objs) | $(OUT)/root.stamp

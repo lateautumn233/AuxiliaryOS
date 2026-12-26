@@ -11,6 +11,7 @@
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<poll.h>
+#include<pthread.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -602,9 +603,11 @@ static int host_start_socket(void){
 
 /* --------------------------------------------------------- the client */
 
+static uint64_t window_stamp(const window_fake*fake);
+
 static uint64_t client_stamp(const preview_window*window){
-	const window_fake*fake=&window->fake;
-	return fake->calls*1000003U+fake->presents*31U+fake->info.flags+fake->info.generation;
+	/* Sent when the host would show something new, not on every call. */
+	return window_stamp(&window->fake);
 }
 
 static void client_publish(void){
@@ -1004,32 +1007,91 @@ static const char*current_title(void){
 	return "";
 }
 
-static void blit(const window_fake*fake){
+/* back blended under front at alpha (0..255), both 0xAARRGGBB; the result is opaque. */
+static inline uint32_t blend_pixel(uint32_t front,uint32_t back,uint32_t alpha){
+	uint32_t inverse=255U-alpha;
+	/* Red and blue in one word, green in another; x/255 as (x+(x>>8)+128)>>8. */
+	uint32_t rb=(front&0xff00ffU)*alpha+(back&0xff00ffU)*inverse;
+	uint32_t g=(front&0x00ff00U)*alpha+(back&0x00ff00U)*inverse;
+	rb=((rb+((rb>>8)&0xff00ffU)+0x800080U)>>8)&0xff00ffU;
+	g=((g+((g>>8)&0x00ff00U)+0x008000U)>>8)&0x00ff00U;
+	return 0xff000000U|rb|g;
+}
+
+/* The output rows [top, bottom) of one window, its opacity folded into alphas[]. */
+static void blit_rows(const window_fake*fake,const uint8_t alphas[256],uint32_t top,uint32_t bottom){
 	const gui_window_info*info=&fake->info;
-	uint32_t opacity=info->opacity>255U?255U:info->opacity;
-	for(uint32_t row=0;row<info->height;row++){
-		int64_t y=info->y+row;
-		const uint32_t*source;
-		if(y<0||y>=output_height)continue;
-		source=(const uint32_t*)(fake->pixels+(size_t)row*info->stride);
-		for(uint32_t column=0;column<info->width;column++){
-			int64_t x=info->x+column;
-			uint32_t pixel=source[column],alpha,*target;
-			if(x<0||x>=output_width)continue;
-			target=&composite[(size_t)y*output_width+(size_t)x];
-			alpha=((pixel>>24)*opacity+127U)/255U;
-			if(alpha==255U){*target=pixel|0xff000000U;continue;}
-			if(!alpha)continue;
-			{
-				uint32_t back=*target,mixed=0xff000000U;
-				for(int shift=0;shift<24;shift+=8){
-					uint32_t front=(pixel>>shift)&255U,under=(back>>shift)&255U;
-					mixed|=((front*alpha+under*(255U-alpha)+127U)/255U)<<shift;
-				}
-				*target=mixed;
-			}
+	int64_t first=info->x<0?-info->x:0,last=(int64_t)info->width;
+	int64_t from=info->y>(int64_t)top?info->y:(int64_t)top;
+	int64_t to=info->y+(int64_t)info->height<(int64_t)bottom?info->y+(int64_t)info->height:(int64_t)bottom;
+	if(info->x+last>(int64_t)output_width)last=(int64_t)output_width-info->x;
+	if(first>=last)return;
+	for(int64_t y=from;y<to;y++){
+		const uint32_t*source=(const uint32_t*)(fake->pixels+(size_t)(y-info->y)*info->stride)+first;
+		uint32_t*target=&composite[(size_t)y*output_width+(size_t)(info->x+first)];
+		for(int64_t column=first;column<last;column++,source++,target++){
+			uint32_t pixel=*source,alpha=alphas[pixel>>24];
+			if(alpha==255U)*target=pixel|0xff000000U;
+			else if(alpha)*target=blend_pixel(pixel,*target,alpha);
 		}
 	}
+}
+
+typedef struct composite_band{
+	preview_window**order;
+	size_t count;
+	const uint8_t(*alphas)[256];
+	uint32_t top,bottom;
+}composite_band;
+
+static void*composite_rows(void*opaque){
+	const composite_band*band=opaque;
+	for(uint32_t y=band->top;y<band->bottom;y++){
+		uint32_t*row=&composite[(size_t)y*output_width];
+		for(uint32_t x=0;x<output_width;x++)row[x]=PREVIEW_BACKGROUND;
+	}
+	for(size_t index=band->count;index-->0;)
+		if(band->order[index]->fake.info.opacity)
+			blit_rows(&band->order[index]->fake,band->alphas[index],band->top,band->bottom);
+	return NULL;
+}
+
+/* Every visible window, bottom first, over the background; in bands of rows on several threads. */
+#define COMPOSITE_THREADS 4
+static void composite_all(preview_window**order,size_t count){
+	static uint8_t alphas[PREVIEW_WINDOWS][256];
+	composite_band bands[COMPOSITE_THREADS];
+	pthread_t threads[COMPOSITE_THREADS];
+	bool started[COMPOSITE_THREADS]={false};
+	uint32_t step=(output_height+COMPOSITE_THREADS-1)/COMPOSITE_THREADS;
+	for(size_t index=0;index<count;index++){
+		uint32_t opacity=order[index]->fake.info.opacity>255U?255U:order[index]->fake.info.opacity;
+		for(uint32_t alpha=0;alpha<256;alpha++)alphas[index][alpha]=(uint8_t)((alpha*opacity+127U)/255U);
+	}
+	for(size_t band=0;band<COMPOSITE_THREADS;band++){
+		uint32_t top=(uint32_t)band*step,bottom=top+step>output_height?output_height:top+step;
+		bands[band]=(composite_band){order,count,(const uint8_t(*)[256])alphas,top<output_height?top:output_height,bottom};
+		/* The last band runs here; the others on threads, or here if none starts. */
+		if(band+1<COMPOSITE_THREADS&&pthread_create(&threads[band],NULL,composite_rows,&bands[band])==0)
+			started[band]=true;
+		else composite_rows(&bands[band]);
+	}
+	for(size_t band=0;band<COMPOSITE_THREADS;band++)
+		if(started[band])pthread_join(threads[band],NULL);
+}
+
+/*
+ * What the output shows of the windows: their presented frames, where they are
+ * and how they stack. Not every call a window takes (an app makes several per
+ * frame), so a frame is composited once, after it is presented.
+ */
+static uint64_t window_stamp(const window_fake*fake){
+	const gui_window_info*info=&fake->info;
+	uint64_t stamp=fake->presents;
+	stamp=stamp*1000003U+(uint64_t)(uint32_t)info->x*31U+(uint32_t)info->y;
+	stamp=stamp*1000003U+(uint64_t)info->width*31U+info->height;
+	stamp=stamp*1000003U+(uint64_t)info->flags*31U+info->opacity+info->generation;
+	return stamp*1000003U+(uintptr_t)fake->pixels;
 }
 
 static uint64_t output_stamp(void){
@@ -1037,7 +1099,7 @@ static uint64_t output_stamp(void){
 	for(size_t index=0;index<PREVIEW_WINDOWS;index++){
 		const window_fake*fake=&windows[index].fake;
 		if(!windows[index].used)continue;
-		stamp=stamp*1000003U+fake->calls*31U+fake->presents+(uint64_t)windows[index].z*7U+
+		stamp=stamp*1000003U+window_stamp(fake)+(uint64_t)windows[index].z*7U+
 			(uint64_t)visible(&windows[index]);
 	}
 	return stamp;
@@ -1051,8 +1113,7 @@ static bool current_frame(preview_frame*frame){
 	if(stamp!=composite_stamp){
 		count=stacking(order);
 		if(!count)return false;
-		for(size_t index=0;index<(size_t)output_width*output_height;index++)composite[index]=PREVIEW_BACKGROUND;
-		for(size_t index=count;index-->0;)blit(&order[index]->fake);
+		composite_all(order,count);
 		if(have_safe_area)mask_panel();
 		composite_stamp=stamp;
 		composite_sequence++;
