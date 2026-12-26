@@ -128,8 +128,7 @@ utils/ui-preview/shot.sh settings 640 255   # PNGs before and after a click, in 
 - Rendering is LVGL's software renderer (as with `AUX_LV_GFX2D=0`); gfx2d/GPU
   paths are not exercised.
 - Apps without a preview build do nothing when tapped (the host prints which).
-  Built: every app with a desktop entry except boot-config and registry-editor
-  (need hivex), uefi-dxe-load (needs `-fshort-wchar`), lvgl-benchmark (generated
+  Built: every app with a desktop entry except uefi-dxe-load (needs `-fshort-wchar`), lvgl-benchmark (generated
   scene table), calculator and xml-demo (script engine and embedded data).
   boot-linux builds, but loading a kernel always fails.
 - Windows have no frames, cannot be dragged or resized, and task previews

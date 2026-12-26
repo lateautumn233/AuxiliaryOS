@@ -12,10 +12,10 @@ CC     ?= gcc
 APP    ?= settings
 ARGS   ?=
 # Every app with a desktop entry, built the same way: its directory's sources, main() in main.c.
-# Not yet: boot-config and registry-editor need hivex, uefi-dxe-load needs -fshort-wchar
+# Not yet: uefi-dxe-load needs -fshort-wchar
 # (which glibc's wchar functions do not take), lvgl-benchmark needs its generated scene table,
 # calculator and xml-demo need the Lua and JavaScript runtimes.
-UNSUPPORTED_APPS := settings boot-config registry-editor uefi-dxe-load lvgl-benchmark \
+UNSUPPORTED_APPS := settings uefi-dxe-load lvgl-benchmark \
 	calculator xml-demo
 GENERIC_APPS := $(filter-out $(UNSUPPORTED_APPS),$(notdir $(patsubst %/,%,$(dir $(wildcard $(TOP)/user/*/*.desktop)))))
 APPS   := settings desktop-shell $(GENERIC_APPS)
@@ -119,6 +119,15 @@ app-mount-manager-sources += $(TOP)/user/toolbox/mount_table.c
 app-file-manager-sources += $(TOP)/user/file-tree.c
 app-abootimg-sources += $(TOP)/libs/mbedtls/upstream/library/sha256.c \
 	$(TOP)/libs/mbedtls/upstream/library/platform_util.c
+
+# hivex (as libs/hivex/Makefile builds it, with the host's iconv for its adapter) and the BCD model over it.
+hivex-sources := $(sort $(wildcard $(TOP)/libs/hivex/lib/*.c) $(wildcard $(TOP)/libs/hivex/gnulib/lib/*.c))
+bcdedit-sources := $(sort $(wildcard $(TOP)/user/libbcdedit/*.c))
+$(call obj,$(hivex-sources)): CFLAGS += -I$(TOP)/libs/hivex -I$(TOP)/libs/hivex/include \
+	-I$(TOP)/libs/hivex/lib -I$(TOP)/libs/hivex/gnulib/lib -include $(TOP)/libs/hivex/config.h
+CFLAGS += -I$(TOP)/libs/hivex/include
+app-boot-config-sources += $(hivex-sources) $(bcdedit-sources)
+app-registry-editor-sources += $(hivex-sources) $(TOP)/user/regedit/core.c
 
 # Sources whose windows go through the preview; lvgl-window.c defines the real call.
 redirected = $(filter-out $(OUT)/libs/% $(OUT)/user/gui/lvgl-window.o $(OUT)/utils/%,$(1))
