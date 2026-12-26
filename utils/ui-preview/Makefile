@@ -12,11 +12,9 @@ CC     ?= gcc
 APP    ?= settings
 ARGS   ?=
 # Every app with a desktop entry, built the same way: its directory's sources, main() in main.c.
-# Not yet: uefi-dxe-load needs -fshort-wchar
-# (which glibc's wchar functions do not take), lvgl-benchmark needs its generated scene table,
-# calculator and xml-demo need the Lua and JavaScript runtimes.
-UNSUPPORTED_APPS := settings uefi-dxe-load lvgl-benchmark \
-	calculator xml-demo
+# Not yet: lvgl-benchmark needs its generated scene table, calculator its own Lua and JavaScript glue.
+UNSUPPORTED_APPS := settings lvgl-benchmark \
+	calculator
 GENERIC_APPS := $(filter-out $(UNSUPPORTED_APPS),$(notdir $(patsubst %/,%,$(dir $(wildcard $(TOP)/user/*/*.desktop)))))
 APPS   := settings desktop-shell $(GENERIC_APPS)
 .DEFAULT_GOAL := all
@@ -128,6 +126,31 @@ $(call obj,$(hivex-sources)): CFLAGS += -I$(TOP)/libs/hivex -I$(TOP)/libs/hivex/
 CFLAGS += -I$(TOP)/libs/hivex/include
 app-boot-config-sources += $(hivex-sources) $(bcdedit-sources)
 app-registry-editor-sources += $(hivex-sources) $(TOP)/user/regedit/core.c
+# UEFI DXE Load embeds the terminal (its own Makefile lists the same files) and talks to efi.
+app-uefi-dxe-load-sources += $(TOP)/user/efi/client.c \
+	$(filter-out %/main.c,$(wildcard $(TOP)/user/terminal/*.c))
+# The EFI types take char16 as wchar_t, 16 bits as on the device; no wide-char libc call is made with it.
+$(OUT)/user/uefi-dxe-load/%.o $(OUT)/user/efi/client.o $(OUT)/apps/uefi-dxe-load/main.o: CFLAGS += -fshort-wchar
+
+# The script engine for XML UI Demo: QuickJS and Lua built for the host as they ship (the
+# device build's math and libc stand-ins are not needed here), the backend's JavaScript and
+# Lua front ends, and the GUI bridge. No native C, WebAssembly or Python backends.
+quickjs-sources := $(addprefix $(TOP)/libs/quickjs/upstream/,$(addsuffix .c,quickjs cutils libregexp libunicode xsum))
+lua-sources := $(addprefix $(TOP)/libs/lua/upstream/,$(addsuffix .c,lapi lauxlib lbaselib lcode \
+	lcorolib lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes lparser lstate \
+	lstring lstrlib ltable ltablib ltm lundump lutf8lib lvm lzio))
+script-sources := $(addprefix $(TOP)/user/script/,backend.c value.c javascript.c lua.c) \
+	$(TOP)/user/gui/lvgl-script-ui.c
+$(OUT)/libs/quickjs/%.o: $(TOP)/libs/quickjs/%.c
+	@mkdir -p $(@D)
+	@echo "  CC  $*"
+	@$(CC) -std=gnu11 -g -O2 -w -fno-strict-aliasing -D_GNU_SOURCE -DNDEBUG -MMD -c $< -o $@
+$(OUT)/libs/lua/%.o: $(TOP)/libs/lua/%.c
+	@mkdir -p $(@D)
+	@echo "  CC  $*"
+	@$(CC) -std=gnu11 -g -O2 -w -DLUA_USE_POSIX -MMD -c $< -o $@
+$(call obj,$(script-sources)): CFLAGS += -I$(TOP)/libs/lua/upstream -I$(TOP)/libs/quickjs/upstream
+app-xml-demo-sources += $(quickjs-sources) $(lua-sources) $(script-sources) $(TOP)/user/xml-demo/assets.S
 
 # Sources whose windows go through the preview; lvgl-window.c defines the real call.
 redirected = $(filter-out $(OUT)/libs/% $(OUT)/user/gui/lvgl-window.o $(OUT)/utils/%,$(1))
