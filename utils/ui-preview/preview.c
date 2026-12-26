@@ -42,9 +42,14 @@
 #define PREVIEW_APP_NAME "app"
 #endif
 
-#define PREVIEW_WINDOWS 64U
+/*
+ * Slots for windows (the host's own and every app's) and for app connections.
+ * A phone shell keeps each app it opened running behind its home screen, so a
+ * session soon has a few dozen of each.
+ */
+#define PREVIEW_WINDOWS 256U
 #define PREVIEW_QUEUE 512U
-#define PREVIEW_CLIENTS 16U
+#define PREVIEW_CLIENTS 64U
 #define PREVIEW_BACKGROUND 0xff202124U
 #define PREVIEW_REMOTE_BASE 100U
 
@@ -497,7 +502,10 @@ static preview_window*client_window(int client,uint32_t remote,bool create){
 		if(window->used&&window->client==client&&window->remote==remote)return window;
 		if(!window->used&&!free_slot)free_slot=window;
 	}
-	if(!create||!free_slot)return NULL;
+	if(!create||!free_slot){
+		if(create)fprintf(stderr,"preview: all %u window slots in use, dropping a window\n",PREVIEW_WINDOWS);
+		return NULL;
+	}
 	memset(free_slot,0,sizeof(*free_slot));
 	free_slot->used=true;
 	free_slot->client=client;
@@ -571,7 +579,11 @@ static void accept_clients(void){
 	while((fd=accept4(listen_fd,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK))>=0){
 		size_t index=0;
 		while(index<PREVIEW_CLIENTS&&clients[index].fd>=0)index++;
-		if(index==PREVIEW_CLIENTS){close(fd);continue;}
+		if(index==PREVIEW_CLIENTS){
+			fprintf(stderr,"preview: %u apps already connected, refusing another (close some)\n",PREVIEW_CLIENTS);
+			close(fd);
+			continue;
+		}
 		clients[index]=(preview_client){.fd=fd};
 		preview_bus_watch(fd);
 	}
