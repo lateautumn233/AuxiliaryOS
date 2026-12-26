@@ -144,7 +144,7 @@ async function frame() {
 	try {
 		const want = wantedScale();
 		if (want !== scale) { scale = want; sequence = -1; }
-		const response = await fetch(`/frame?seq=${sequence}&s=${scale}`);
+		const response = await fetch(`/frame?seq=${sequence}&s=${scale}&wait=1`);
 		if (response.status === 200) {
 			const width = +response.headers.get("X-Width");
 			const height = +response.headers.get("X-Height");
@@ -163,7 +163,8 @@ async function frame() {
 			statusLine.textContent = `${width * scale}×${height * scale}${scale > 1 ? " (½)" : ""}  frame ${sequence}`;
 			return setTimeout(frame, 0);
 		}
-		setTimeout(frame, 20);
+		/* The server held the request until a frame or its time was up: ask again at once. */
+		setTimeout(frame, response.status === 204 ? 0 : 20);
 	} catch (_) {
 		statusLine.className = "bad";
 		statusLine.textContent = "disconnected, waiting for rebuild…";

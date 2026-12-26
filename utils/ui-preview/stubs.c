@@ -20,15 +20,32 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/epoll.h>
 #include<sys/mman.h>
 #include<unistd.h>
 #include<wchar.h>
 #include"../../user/ktools/kexec-private.h"
 
-#define FAKE_BUS 3
 #define FAKE_HANDLE 4
 
 #define FAIL(code) do{errno=(code);return -1;}while(0)
+
+/*
+ * The bus a client polls (desktop-shell waits on its fd itself) is an epoll
+ * set holding what the preview serves: the page, the apps' connections, the
+ * host. It reads ready whenever the preview's pump has work, so a wait on it
+ * ends then rather than at a timeout.
+ */
+static int fake_bus=-1;
+static int fake_bus_fd(void){
+	if(fake_bus<0)fake_bus=epoll_create1(EPOLL_CLOEXEC);
+	return fake_bus;
+}
+void preview_bus_watch(int fd){
+	struct epoll_event event={.events=EPOLLIN,.data.fd=fd};
+	if(fd>=0&&fake_bus_fd()>=0)(void)epoll_ctl(fake_bus,EPOLL_CTL_ADD,fd,&event);
+}
+#define FAKE_BUS fake_bus_fd()
 
 int ipcbus_create(void){return FAKE_BUS;}
 int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){(void)flags,(void)pool_size;return FAKE_BUS;}
@@ -37,11 +54,10 @@ int ipcbus_import(int fd){(void)fd;return FAKE_BUS;}
 int ipcbus_close(int handle){(void)handle;return 0;}
 int ipcbus_poll(int bus,int timeout_ms){(void)bus,(void)timeout_ms;return 0;}
 /*
- * Windows here are served by the preview's pump, not the bus a client polls
- * (desktop-shell waits on the bus fd itself). A bus timer always about due
- * keeps such a wait short, so the pump runs at about the rate of a frame.
+ * Windows here are served by the preview's pump; the bus fd wakes a wait for
+ * that pump (see fake_bus). The timer is a backstop for anything it misses.
  */
-int ipcbus_timeout(int bus){(void)bus;return 8;}
+int ipcbus_timeout(int bus){(void)bus;return 50;}
 void ipcbus_set_timeout(int bus,int timeout_ms){(void)bus,(void)timeout_ms;}
 uint64_t ipcbus_bus_id(int bus){return (uint64_t)bus;}
 int ipcbus_set_mode(int bus,int mode){(void)bus,(void)mode;return 0;}

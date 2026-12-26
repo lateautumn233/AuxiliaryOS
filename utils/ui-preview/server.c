@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/socket.h>
+#include<time.h>
 #include<unistd.h>
 
 /*
@@ -159,12 +160,61 @@ static void frame_rgba(const preview_frame*frame,uint32_t scale,uint8_t*rgba,uin
 	}
 }
 
-static void serve_frame(int fd,const char*query){
+static void serve_frame_now(int fd,long seen,uint32_t scale);
+
+/* Frame requests with wait=1 that found nothing newer: answered later by the flush. */
+#define SERVER_WAITING_MAX 4
+#define SERVER_WAIT_MS 500
+typedef struct server_waiting{
+	int fd;
+	long seen;
+	uint32_t scale;
+	struct timespec deadline;
+}server_waiting;
+static server_waiting waiting[SERVER_WAITING_MAX];
+static size_t waiting_count;
+
+static bool timespec_passed(const struct timespec*when){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return now.tv_sec>when->tv_sec||(now.tv_sec==when->tv_sec&&now.tv_nsec>=when->tv_nsec);
+}
+
+/* Whether fd was kept to be answered by a later flush. */
+static bool serve_frame(int fd,const char*query){
+	preview_frame frame;
+	long seen=query_long(query,"seq",-1);
+	uint32_t scale=query_long(query,"s",1)==2?2U:1U;
+	bool newer=server_ops.frame(&frame)&&(long)frame.sequence>seen;
+	if(!newer&&query_long(query,"wait",0)&&waiting_count<SERVER_WAITING_MAX){
+		server_waiting*entry=&waiting[waiting_count++];
+		*entry=(server_waiting){.fd=fd,.seen=seen,.scale=scale};
+		clock_gettime(CLOCK_MONOTONIC,&entry->deadline);
+		entry->deadline.tv_nsec+=SERVER_WAIT_MS*1000000L;
+		if(entry->deadline.tv_nsec>=1000000000L)entry->deadline.tv_sec++,entry->deadline.tv_nsec-=1000000000L;
+		return true;
+	}
+	serve_frame_now(fd,seen,scale);
+	return false;
+}
+
+void preview_server_flush(void){
+	preview_frame frame;
+	for(size_t index=0;index<waiting_count;){
+		server_waiting*entry=&waiting[index];
+		bool newer=server_ops.frame(&frame)&&(long)frame.sequence>entry->seen;
+		if(!newer&&!timespec_passed(&entry->deadline)){index++;continue;}
+		serve_frame_now(entry->fd,entry->seen,entry->scale);
+		close(entry->fd);
+		*entry=waiting[--waiting_count];
+	}
+}
+
+static void serve_frame_now(int fd,long seen,uint32_t scale){
 	preview_frame frame;
 	uint8_t*rgba,*body;
 	char extra[256];
-	long seen=query_long(query,"seq",-1);
-	uint32_t scale=query_long(query,"s",1)==2?2U:1U,width,height;
+	uint32_t width,height;
 	uint32_t top=0,bottom,left,right;
 	size_t row_bytes,length;
 	bool delta;
@@ -213,15 +263,16 @@ static void serve_frame(int fd,const char*query){
 	sent_sequence=(long)frame.sequence;
 }
 
-static void handle_client(int fd){
+/* Whether fd was kept open, to be answered later. */
+static bool handle_client(int fd){
 	char request[SERVER_REQUEST_MAX];
 	char*query,*end;
 	ssize_t n=recv(fd,request,sizeof(request)-1,0);
-	if(n<=0)return;
+	if(n<=0)return false;
 	request[n]=0;
 	if(strncmp(request,"GET ",4)){
 		reply(fd,"405 Method Not Allowed","text/plain",NULL,NULL,0);
-		return;
+		return false;
 	}
 	end=strchr(request+4,' ');
 	if(end)*end=0;
@@ -229,7 +280,7 @@ static void handle_client(int fd){
 	if(query)*query++=0;
 	if(!strcmp(request+4,"/"))serve_page(fd);
 	else if(!strcmp(request+4,"/info"))serve_info(fd);
-	else if(!strcmp(request+4,"/frame"))serve_frame(fd,query);
+	else if(!strcmp(request+4,"/frame"))return serve_frame(fd,query);
 	else if(!strcmp(request+4,"/ev")){
 		char type[8]={0};
 		(void)query_value(query,"t",type,sizeof(type));
@@ -237,7 +288,10 @@ static void handle_client(int fd){
 			query_long(query,"c",0),query_long(query,"v",0));
 		reply(fd,"204 No Content","text/plain",NULL,NULL,0);
 	}else reply(fd,"404 Not Found","text/plain",NULL,NULL,0);
+	return false;
 }
+
+int preview_server_fd(void){return listen_fd;}
 
 void preview_server_poll(int timeout_ms){
 	struct pollfd wait={.fd=listen_fd,.events=POLLIN};
@@ -248,8 +302,7 @@ void preview_server_poll(int timeout_ms){
 		struct timeval limit={.tv_sec=1};
 		if(fd<0)break;
 		(void)setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof(limit));
-		handle_client(fd);
-		close(fd);
+		if(!handle_client(fd))close(fd);
 		timeout_ms=0;
 	}
 }

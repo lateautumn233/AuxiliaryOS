@@ -16,6 +16,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/eventfd.h>
 #include<sys/prctl.h>
 #include<sys/socket.h>
 #include<sys/un.h>
@@ -246,12 +247,16 @@ static int receive_message(int fd,preview_message*message,int*passed_fd){
 
 static void set_focus(preview_window*window);
 
+/* Host: set when one of its own windows presents, so a wait on the bus ends and the pump flushes. */
+static int present_wake=-1;
+
 static int restack_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	preview_window*window=(preview_window*)fake;
 	bool raise=true,take=false;
 	(void)answer;
 	/* PREVIEW_TRACE=1 names every call an app makes on its windows. */
 	if(getenv("PREVIEW_TRACE"))fprintf(stderr,"preview: window %u %s\n",fake->info.id,method);
+	if(present_wake>=0&&!strcmp(method,"Present"))(void)eventfd_write(present_wake,1);
 	if(!strcmp(method,"Restack")){
 		(void)window_fake_arg_bool(args,"raise",&raise);
 		window->z=raise?++z_top:--z_bottom;
@@ -567,6 +572,7 @@ static void accept_clients(void){
 		while(index<PREVIEW_CLIENTS&&clients[index].fd>=0)index++;
 		if(index==PREVIEW_CLIENTS){close(fd);continue;}
 		clients[index]=(preview_client){.fd=fd};
+		preview_bus_watch(fd);
 	}
 }
 
@@ -590,6 +596,7 @@ static int host_start_socket(void){
 	if((listen_fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK,0))<0)return -1;
 	if(bind(listen_fd,(struct sockaddr*)&address,length)<0||listen(listen_fd,8)<0)return -1;
 	for(size_t index=0;index<PREVIEW_CLIENTS;index++)clients[index].fd=-1;
+	preview_bus_watch(listen_fd);
 	return 0;
 }
 
@@ -678,6 +685,8 @@ static int pump(window_fake*owner,int timeout_ms){
 	}
 	preview_server_poll(timeout_ms);
 	serve_clients();
+	if(present_wake>=0){eventfd_t value;(void)eventfd_read(present_wake,&value);}
+	preview_server_flush();
 	/*
 	 * Run alone, an app's own windows get the manager's placement too, as they
 	 * would under the shell; a full-output window (a test pattern) keeps its size.
@@ -978,6 +987,7 @@ static int client_connect(const char*name){
 	memcpy(address.sun_path+1,name,strlen(name));
 	if((host_fd=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0))<0)return -1;
 	if(connect(host_fd,(struct sockaddr*)&address,length)<0)return -1;
+	preview_bus_watch(host_fd);
 	return send_message(host_fd,&hello,-1);
 }
 
@@ -1166,6 +1176,8 @@ int main(int argc,char**argv){
 			fprintf(stderr,"preview: port %d: %s\n",port,strerror(errno));
 			return 1;
 		}
+		preview_bus_watch(preview_server_fd());
+		if((present_wake=eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC))>=0)preview_bus_watch(present_wake);
 		fprintf(stderr,"preview: %s on http://127.0.0.1:%d/ (%ux%u @ %u dpi)\n",
 			PREVIEW_APP_NAME,port,output_width,output_height,output_dpi);
 	}
