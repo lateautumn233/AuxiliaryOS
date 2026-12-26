@@ -6,12 +6,14 @@
 #include<fcntl.h>
 #include<netinet/in.h>
 #include<poll.h>
+#include<pthread.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/socket.h>
 #include<time.h>
 #include<unistd.h>
+#include<zlib.h>
 
 /*
  * A deliberately small HTTP/1.0 server, one request per connection:
@@ -160,7 +162,74 @@ static void frame_rgba(const preview_frame*frame,uint32_t scale,uint8_t*rgba,uin
 	}
 }
 
-static void serve_frame_now(int fd,long seen,uint32_t scale);
+/*
+ * gzip of data, deflated in GZIP_PARTS pieces on threads and joined as pigz
+ * does: each piece starts afresh and ends byte aligned (a sync flush), the last
+ * one finishes the stream, and the CRCs are combined. Level 1: UI frames, flat
+ * colour mostly, shrink 15-45 times at it, in a few ms.
+ */
+#define GZIP_PARTS 4
+typedef struct gzip_part{
+	const uint8_t*in;
+	size_t in_size,out_size;
+	uint8_t*out;
+	uLong crc;
+	bool last,ok;
+}gzip_part;
+
+static void*gzip_part_run(void*opaque){
+	gzip_part*part=opaque;
+	z_stream stream={0};
+	part->crc=crc32(0L,part->in,(uInt)part->in_size);
+	if(deflateInit2(&stream,1,Z_DEFLATED,-15,8,Z_DEFAULT_STRATEGY)!=Z_OK)return NULL;
+	part->out_size=deflateBound(&stream,part->in_size)+16;
+	if((part->out=malloc(part->out_size))){
+		stream.next_in=(Bytef*)part->in,stream.avail_in=(uInt)part->in_size;
+		stream.next_out=part->out,stream.avail_out=(uInt)part->out_size;
+		part->ok=deflate(&stream,part->last?Z_FINISH:Z_SYNC_FLUSH)==(part->last?Z_STREAM_END:Z_OK);
+		part->out_size-=stream.avail_out;
+	}
+	deflateEnd(&stream);
+	return NULL;
+}
+
+static uint8_t*gzip_parallel(const uint8_t*data,size_t size,size_t*length){
+	static const uint8_t header[10]={0x1f,0x8b,8,0,0,0,0,0,0,0xff};
+	gzip_part parts[GZIP_PARTS]={0};
+	pthread_t threads[GZIP_PARTS];
+	bool started[GZIP_PARTS]={false},ok=true;
+	size_t step=(size+GZIP_PARTS-1)/GZIP_PARTS,total=sizeof(header)+8;
+	uLong crc=crc32(0L,Z_NULL,0);
+	uint8_t*out=NULL,*at;
+	for(size_t index=0;index<GZIP_PARTS;index++){
+		size_t from=index*step<size?index*step:size,to=from+step<size?from+step:size;
+		parts[index]=(gzip_part){.in=data+from,.in_size=to-from,.last=index+1==GZIP_PARTS};
+		if(index+1<GZIP_PARTS&&pthread_create(&threads[index],NULL,gzip_part_run,&parts[index])==0)
+			started[index]=true;
+		else gzip_part_run(&parts[index]);
+	}
+	for(size_t index=0;index<GZIP_PARTS;index++){
+		if(started[index])pthread_join(threads[index],NULL);
+		ok=ok&&parts[index].ok;
+		total+=parts[index].out_size;
+		crc=crc32_combine(crc,parts[index].crc,(z_off_t)parts[index].in_size);
+	}
+	if(ok&&(out=malloc(total))){
+		memcpy(out,header,sizeof(header));
+		at=out+sizeof(header);
+		for(size_t index=0;index<GZIP_PARTS;index++){
+			memcpy(at,parts[index].out,parts[index].out_size);
+			at+=parts[index].out_size;
+		}
+		for(int shift=0;shift<32;shift+=8)*at++=(uint8_t)(crc>>shift);
+		for(int shift=0;shift<32;shift+=8)*at++=(uint8_t)((uint32_t)size>>shift);
+		*length=total;
+	}
+	for(size_t index=0;index<GZIP_PARTS;index++)free(parts[index].out);
+	return out;
+}
+
+static void serve_frame_now(int fd,long seen,uint32_t scale,bool gzip);
 
 /* Frame requests with wait=1 that found nothing newer: answered later by the flush. */
 #define SERVER_WAITING_MAX 4
@@ -169,6 +238,7 @@ typedef struct server_waiting{
 	int fd;
 	long seen;
 	uint32_t scale;
+	bool gzip;
 	struct timespec deadline;
 }server_waiting;
 static server_waiting waiting[SERVER_WAITING_MAX];
@@ -185,16 +255,17 @@ static bool serve_frame(int fd,const char*query){
 	preview_frame frame;
 	long seen=query_long(query,"seq",-1);
 	uint32_t scale=query_long(query,"s",1)==2?2U:1U;
+	bool gzip=query_long(query,"z",0)!=0;
 	bool newer=server_ops.frame(&frame)&&(long)frame.sequence>seen;
 	if(!newer&&query_long(query,"wait",0)&&waiting_count<SERVER_WAITING_MAX){
 		server_waiting*entry=&waiting[waiting_count++];
-		*entry=(server_waiting){.fd=fd,.seen=seen,.scale=scale};
+		*entry=(server_waiting){.fd=fd,.seen=seen,.scale=scale,.gzip=gzip};
 		clock_gettime(CLOCK_MONOTONIC,&entry->deadline);
 		entry->deadline.tv_nsec+=SERVER_WAIT_MS*1000000L;
 		if(entry->deadline.tv_nsec>=1000000000L)entry->deadline.tv_sec++,entry->deadline.tv_nsec-=1000000000L;
 		return true;
 	}
-	serve_frame_now(fd,seen,scale);
+	serve_frame_now(fd,seen,scale,gzip);
 	return false;
 }
 
@@ -204,16 +275,16 @@ void preview_server_flush(void){
 		server_waiting*entry=&waiting[index];
 		bool newer=server_ops.frame(&frame)&&(long)frame.sequence>entry->seen;
 		if(!newer&&!timespec_passed(&entry->deadline)){index++;continue;}
-		serve_frame_now(entry->fd,entry->seen,entry->scale);
+		serve_frame_now(entry->fd,entry->seen,entry->scale,entry->gzip);
 		close(entry->fd);
 		*entry=waiting[--waiting_count];
 	}
 }
 
-static void serve_frame_now(int fd,long seen,uint32_t scale){
+static void serve_frame_now(int fd,long seen,uint32_t scale,bool gzip){
 	preview_frame frame;
 	uint8_t*rgba,*body;
-	char extra[256];
+	char extra[384];
 	uint32_t width,height;
 	uint32_t top=0,bottom,left,right;
 	size_t row_bytes,length;
@@ -253,10 +324,19 @@ static void serve_frame_now(int fd,long seen,uint32_t scale){
 		memcpy(body+(size_t)(y-top)*(right-left)*4U,rgba+y*row_bytes+left*4U,(size_t)(right-left)*4U);
 	snprintf(extra,sizeof(extra),
 		"X-Seq: %llu\r\nX-Width: %u\r\nX-Height: %u\r\nX-Scale: %u\r\n"
-		"X-Rect: %u,%u,%u,%u\r\n",
+		"X-Rect: %u,%u,%u,%u\r\nX-Raw-Length: %zu\r\n",
 		(unsigned long long)frame.sequence,width,height,scale,
-		left,top,right-left,bottom-top);
-	reply(fd,"200 OK","application/octet-stream",extra,body,length);
+		left,top,right-left,bottom-top,length);
+	{
+		/* A page over a slow link (a forwarded port) asks for the frame gzipped; its browser inflates it. */
+		size_t packed_length=0;
+		uint8_t*packed=gzip&&length?gzip_parallel(body,length,&packed_length):NULL;
+		if(packed){
+			strncat(extra,"Content-Encoding: gzip\r\n",sizeof(extra)-strlen(extra)-1);
+			reply(fd,"200 OK","application/octet-stream",extra,packed,packed_length);
+			free(packed);
+		}else reply(fd,"200 OK","application/octet-stream",extra,body,length);
+	}
 	free(body);
 	free(sent_image);
 	sent_image=rgba,sent_width=width,sent_height=height,sent_scale=scale;

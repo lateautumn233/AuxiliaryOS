@@ -45,7 +45,7 @@ CFLAGS := -std=gnu2x -g -O1 -w -fno-strict-aliasing -fno-common \
 # Every window an application makes goes through the preview's window manager.
 REDIRECT := -Daux_lv_window_create=preview_window_create \
 	-include $(TOP)/utils/ui-preview/redirect.h
-LDLIBS := -lm -lpthread
+LDLIBS := -lm -lpthread -lz
 
 lvgl-src := $(TOP)/libs/lvgl/src
 lvgl-sources := $(shell find $(lvgl-src) -name '*.c' \

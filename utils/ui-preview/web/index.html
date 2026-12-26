@@ -142,18 +142,37 @@ function layout() {
 fit.onchange = oneToOne.onchange = layout;
 addEventListener("resize", layout);
 
+/* One frame request: when it was made, and the response once its headers are in. */
+function request(seq, s) {
+	const sent = performance.now();
+	return fetch(`/frame?seq=${seq}&s=${s}&wait=1&z=1`).then(response => ({response, s, sent, got: performance.now()}));
+}
+
+/*
+ * As soon as a frame's headers arrive the next one is asked for, so the server
+ * prepares it while this one is received and drawn. Each frame holds only what
+ * changed since the one before it, and they are drawn in order.
+ */
 async function frame() {
-	try {
-		const want = wantedScale();
-		if (want !== scale) { scale = want; sequence = -1; }
-		const response = await fetch(`/frame?seq=${sequence}&s=${scale}&wait=1`);
-		const asked = performance.now();
-		if (response.status === 200) {
+	let next = null;
+	for (;;) {
+		try {
+			const want = wantedScale();
+			if (want !== scale) { scale = want; sequence = -1; next = null; }
+			const {response, s, sent, got} = await (next || request(sequence, scale));
+			next = null;
+			if (response.status !== 200) {
+				/* The server held the request until a frame or its time was up: ask again at once. */
+				if (response.status !== 204) await new Promise(r => setTimeout(r, 20));
+				continue;
+			}
 			const width = +response.headers.get("X-Width");
 			const height = +response.headers.get("X-Height");
 			const [x, y, w, h] = (response.headers.get("X-Rect") || `0,0,${width},${height}`).split(",").map(Number);
 			sequence = +response.headers.get("X-Seq");
+			if (s === scale) next = request(sequence, scale);
 			const data = new Uint8ClampedArray(await response.arrayBuffer());
+			if (s !== scale) { sequence = -1; continue; }
 			if (canvas.width !== width || canvas.height !== height) {
 				canvas.width = width;
 				canvas.height = height;
@@ -162,21 +181,22 @@ async function frame() {
 			if (w && h) context.putImageData(new ImageData(data, w, h), x, y);
 			frames++;
 			lastPresent = performance.now();
-			recent.push([lastPresent, lastPresent - asked, data.length]);
+			/* Bytes on the wire: the gzipped length when the frame came packed. */
+			const wire = +(response.headers.get("Content-Length") || data.length);
+			recent.push([lastPresent, got - sent, lastPresent - got, wire]);
 			while (recent.length && recent[0][0] < lastPresent - 1000) recent.shift();
-			const fetchMs = recent.reduce((sum, r) => sum + r[1], 0) / recent.length;
-			const kb = recent.reduce((sum, r) => sum + r[2], 0) / 1024;
+			const average = i => recent.reduce((sum, r) => sum + r[i], 0) / recent.length;
 			statusLine.className = "";
 			statusLine.textContent = `${width * scale}×${height * scale}${scale > 1 ? " (½)" : ""}  ` +
-				`${recent.length} fps  ${fetchMs.toFixed(0)} ms receive+draw  ${kb.toFixed(0)} KB/s`;
-			return setTimeout(frame, 0);
+				`${recent.length} fps  wait ${average(1).toFixed(0)} ms  receive+draw ${average(2).toFixed(0)} ms  ` +
+				`${(average(3) * recent.length / 1024).toFixed(0)} KB/s`;
+		} catch (_) {
+			next = null;
+			sequence = -1;
+			statusLine.className = "bad";
+			statusLine.textContent = "disconnected, waiting for rebuild…";
+			await new Promise(r => setTimeout(r, 500));
 		}
-		/* The server held the request until a frame or its time was up: ask again at once. */
-		setTimeout(frame, response.status === 204 ? 0 : 20);
-	} catch (_) {
-		statusLine.className = "bad";
-		statusLine.textContent = "disconnected, waiting for rebuild…";
-		setTimeout(frame, 500);
 	}
 }
 

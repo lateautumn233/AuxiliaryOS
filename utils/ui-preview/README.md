@@ -63,7 +63,11 @@ In the page: mouse is the pointer (click, drag, wheel), the keyboard goes to the
 focused window, **Back** sends `KEY_BACK`, **PNG** saves the current frame,
 **fit / 1:1** switch scaling. **fast** (on by default) fetches the output at
 half resolution while it is fitted at 3/4 of its size or less, as a phone
-output in a desktop window is; only the part of a frame that changed is sent.
+output in a desktop window is; only the part of a frame that changed is sent,
+gzipped (15-45 times smaller), so the page stays usable through a forwarded
+port (VS Code Remote, SSH) of a few MB/s. The status line shows frames per
+second, the time waiting on the preview, the time to receive and draw a frame,
+and the bytes per second on the wire.
 
 Headless check (used while developing this tool):
 
