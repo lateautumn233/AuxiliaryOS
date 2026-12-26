@@ -36,7 +36,12 @@ int ipcbus_destroy(int bus){(void)bus;return 0;}
 int ipcbus_import(int fd){(void)fd;return FAKE_BUS;}
 int ipcbus_close(int handle){(void)handle;return 0;}
 int ipcbus_poll(int bus,int timeout_ms){(void)bus,(void)timeout_ms;return 0;}
-int ipcbus_timeout(int bus){(void)bus;return -1;}
+/*
+ * Windows here are served by the preview's pump, not the bus a client polls
+ * (desktop-shell waits on the bus fd itself). A bus timer always about due
+ * keeps such a wait short, so the pump runs at about the rate of a frame.
+ */
+int ipcbus_timeout(int bus){(void)bus;return 8;}
 void ipcbus_set_timeout(int bus,int timeout_ms){(void)bus,(void)timeout_ms;}
 uint64_t ipcbus_bus_id(int bus){return (uint64_t)bus;}
 int ipcbus_set_mode(int bus,int mode){(void)bus,(void)mode;return 0;}

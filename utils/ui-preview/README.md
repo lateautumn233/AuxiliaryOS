@@ -61,7 +61,9 @@ Everything after `--` goes to the application unchanged (desktop-shell takes
 
 In the page: mouse is the pointer (click, drag, wheel), the keyboard goes to the
 focused window, **Back** sends `KEY_BACK`, **PNG** saves the current frame,
-**fit / 1:1** switch scaling.
+**fit / 1:1** switch scaling. **fast** (on by default) fetches the output at
+half resolution while it is fitted at 3/4 of its size or less, as a phone
+output in a desktop window is; only the part of a frame that changed is sent.
 
 Headless check (used while developing this tool):
 

@@ -16,7 +16,8 @@
  * A deliberately small HTTP/1.0 server, one request per connection:
  *   GET /                 the page (read from disk each time)
  *   GET /info             JSON describing the running preview
- *   GET /frame?seq=N      the window's pixels as RGBA when newer than N, else 204
+ *   GET /frame?seq=N&s=S  the window's pixels as RGBA at 1/S (1 or 2) when newer than
+ *                         N, else 204; only the changed X-Rect when N was the last sent
  *   GET /ev?t=..&x=..&y=..&c=..&v=..  one input event, answered 204
  */
 
@@ -125,29 +126,91 @@ static void serve_info(int fd){
 	reply(fd,"200 OK","application/json",NULL,body,(size_t)n);
 }
 
+/*
+ * The last image sent, at the scale it was sent, so a viewer that already has
+ * it gets only the rectangle that changed. One viewer is the usual case; a
+ * second one (or a reload) just gets whole frames until it catches up.
+ */
+static uint8_t*sent_image;
+static uint32_t sent_width,sent_height,sent_scale;
+static long sent_sequence=-1;
+
+/* The output as RGBA at 1/scale, averaging each scale×scale block. */
+static void frame_rgba(const preview_frame*frame,uint32_t scale,uint8_t*rgba,uint32_t width,uint32_t height){
+	for(uint32_t y=0;y<height;y++){
+		uint8_t*target=rgba+(size_t)y*width*4U;
+		if(scale==1){
+			const uint8_t*source=frame->pixels+(size_t)y*frame->stride;
+			/* ARGB8888 little-endian is B,G,R,A in memory. */
+			for(uint32_t x=0;x<width;x++,source+=4,target+=4)
+				target[0]=source[2],target[1]=source[1],target[2]=source[0],target[3]=255;
+			continue;
+		}
+		{
+			const uint8_t*row0=frame->pixels+(size_t)y*2U*frame->stride;
+			const uint8_t*row1=row0+frame->stride;
+			for(uint32_t x=0;x<width;x++,row0+=8,row1+=8,target+=4){
+				target[0]=(uint8_t)((row0[2]+row0[6]+row1[2]+row1[6]+2U)>>2);
+				target[1]=(uint8_t)((row0[1]+row0[5]+row1[1]+row1[5]+2U)>>2);
+				target[2]=(uint8_t)((row0[0]+row0[4]+row1[0]+row1[4]+2U)>>2);
+				target[3]=255;
+			}
+		}
+	}
+}
+
 static void serve_frame(int fd,const char*query){
 	preview_frame frame;
-	uint8_t*rgba;
-	char extra[160];
+	uint8_t*rgba,*body;
+	char extra[256];
 	long seen=query_long(query,"seq",-1);
+	uint32_t scale=query_long(query,"s",1)==2?2U:1U,width,height;
+	uint32_t top=0,bottom,left,right;
+	size_t row_bytes,length;
+	bool delta;
 	if(!server_ops.frame(&frame)||(long)frame.sequence<=seen){
 		reply(fd,"204 No Content","text/plain",NULL,NULL,0);
 		return;
 	}
-	rgba=malloc((size_t)frame.width*frame.height*4U);
-	if(!rgba){reply(fd,"500 Internal Server Error","text/plain",NULL,NULL,0);return;}
-	for(uint32_t y=0;y<frame.height;y++){
-		const uint8_t*source=frame.pixels+(size_t)y*frame.stride;
-		uint8_t*target=rgba+(size_t)y*frame.width*4U;
-		/* ARGB8888 little-endian is B,G,R,A in memory. */
-		for(uint32_t x=0;x<frame.width;x++,source+=4,target+=4){
-			target[0]=source[2],target[1]=source[1],target[2]=source[0],target[3]=255;
+	width=frame.width/scale,height=frame.height/scale;
+	row_bytes=(size_t)width*4U;
+	if(!(rgba=malloc(row_bytes*height))){reply(fd,"500 Internal Server Error","text/plain",NULL,NULL,0);return;}
+	frame_rgba(&frame,scale,rgba,width,height);
+	bottom=height,left=0,right=width;
+	delta=sent_image&&seen>=0&&seen==sent_sequence&&sent_scale==scale&&
+		sent_width==width&&sent_height==height;
+	if(delta){
+		/* The rows, then the columns, that differ from what the viewer shows. */
+		while(top<height&&!memcmp(rgba+top*row_bytes,sent_image+top*row_bytes,row_bytes))top++;
+		while(bottom>top&&!memcmp(rgba+(bottom-1)*row_bytes,sent_image+(bottom-1)*row_bytes,row_bytes))bottom--;
+		if(top==bottom)left=right=0;
+		else{
+			bool same=true;
+			for(left=0;left<width&&same;left++)
+				for(uint32_t y=top;y<bottom&&same;y++)
+					same=!memcmp(rgba+y*row_bytes+left*4U,sent_image+y*row_bytes+left*4U,4);
+			left=left?left-1:0;
+			same=true;
+			for(right=width;right>left&&same;right--)
+				for(uint32_t y=top;y<bottom&&same;y++)
+					same=!memcmp(rgba+y*row_bytes+(right-1)*4U,sent_image+y*row_bytes+(right-1)*4U,4);
+			right=right<width?right+1:width;
 		}
 	}
-	snprintf(extra,sizeof(extra),"X-Seq: %llu\r\nX-Width: %u\r\nX-Height: %u\r\n",
-		(unsigned long long)frame.sequence,frame.width,frame.height);
-	reply(fd,"200 OK","application/octet-stream",extra,rgba,(size_t)frame.width*frame.height*4U);
-	free(rgba);
+	length=(size_t)(right-left)*(bottom-top)*4U;
+	if(!(body=malloc(length?length:1))){free(rgba);reply(fd,"500 Internal Server Error","text/plain",NULL,NULL,0);return;}
+	for(uint32_t y=top;y<bottom;y++)
+		memcpy(body+(size_t)(y-top)*(right-left)*4U,rgba+y*row_bytes+left*4U,(size_t)(right-left)*4U);
+	snprintf(extra,sizeof(extra),
+		"X-Seq: %llu\r\nX-Width: %u\r\nX-Height: %u\r\nX-Scale: %u\r\n"
+		"X-Rect: %u,%u,%u,%u\r\n",
+		(unsigned long long)frame.sequence,width,height,scale,
+		left,top,right-left,bottom-top);
+	reply(fd,"200 OK","application/octet-stream",extra,body,length);
+	free(body);
+	free(sent_image);
+	sent_image=rgba,sent_width=width,sent_height=height,sent_scale=scale;
+	sent_sequence=(long)frame.sequence;
 }
 
 static void handle_client(int fd){

@@ -23,6 +23,7 @@
 	<span id="meta"></span>
 	<label><input type="checkbox" id="fit" checked> fit</label>
 	<label><input type="checkbox" id="onetoone"> 1:1</label>
+	<label title="While fitted well under 1:1, fetch the output at half resolution"><input type="checkbox" id="half" checked> fast</label>
 	<button id="back" title="KEY_BACK (Android-style back)">Back</button>
 	<button id="shot" title="Save the current frame as PNG">PNG</button>
 	<span id="status">connecting…</span>
@@ -35,7 +36,17 @@ const context = canvas.getContext("2d");
 const statusLine = document.getElementById("status");
 const fit = document.getElementById("fit");
 const oneToOne = document.getElementById("onetoone");
+const half = document.getElementById("half");
 let boot = null, sequence = -1, lastPresent = 0, frames = 0;
+/* Output pixels per canvas pixel: 2 while the page shows the output at well under its size. */
+let scale = 1, outputWidth = 0, outputHeight = 0;
+function wantedScale() {
+	if (oneToOne.checked || !fit.checked || !outputWidth || !half.checked) return 1;
+	const stage = document.getElementById("stage");
+	const shown = Math.min((stage.clientWidth - 24) / outputWidth,
+	                       (stage.clientHeight - 24) / outputHeight) * devicePixelRatio;
+	return shown <= 0.75 ? 2 : 1;
+}
 
 /* KeyboardEvent.code -> Linux KEY_* */
 const KEYS = {
@@ -75,8 +86,8 @@ async function pump() {
 
 function position(event) {
 	const rect = canvas.getBoundingClientRect();
-	return [(event.clientX - rect.left) * canvas.width / rect.width,
-	        (event.clientY - rect.top) * canvas.height / rect.height];
+	return [(event.clientX - rect.left) * canvas.width / rect.width * scale,
+	        (event.clientY - rect.top) * canvas.height / rect.height * scale];
 }
 canvas.addEventListener("pointermove", e => { const [x, y] = position(e); post("m", x, y); });
 canvas.addEventListener("pointerdown", e => {
@@ -131,10 +142,13 @@ addEventListener("resize", layout);
 
 async function frame() {
 	try {
-		const response = await fetch(`/frame?seq=${sequence}`);
+		const want = wantedScale();
+		if (want !== scale) { scale = want; sequence = -1; }
+		const response = await fetch(`/frame?seq=${sequence}&s=${scale}`);
 		if (response.status === 200) {
 			const width = +response.headers.get("X-Width");
 			const height = +response.headers.get("X-Height");
+			const [x, y, w, h] = (response.headers.get("X-Rect") || `0,0,${width},${height}`).split(",").map(Number);
 			sequence = +response.headers.get("X-Seq");
 			const data = new Uint8ClampedArray(await response.arrayBuffer());
 			if (canvas.width !== width || canvas.height !== height) {
@@ -142,11 +156,11 @@ async function frame() {
 				canvas.height = height;
 				layout();
 			}
-			context.putImageData(new ImageData(data, width, height), 0, 0);
+			if (w && h) context.putImageData(new ImageData(data, w, h), x, y);
 			frames++;
 			lastPresent = performance.now();
 			statusLine.className = "";
-			statusLine.textContent = `${width}×${height}  frame ${sequence}`;
+			statusLine.textContent = `${width * scale}×${height * scale}${scale > 1 ? " (½)" : ""}  frame ${sequence}`;
 			return setTimeout(frame, 0);
 		}
 		setTimeout(frame, 20);
@@ -164,6 +178,8 @@ async function watch() {
 		if (boot !== null && info.boot !== boot) return location.reload();
 		if (boot === null) {
 			boot = info.boot;
+			outputWidth = info.width;
+			outputHeight = info.height;
 			document.title = `${info.app} · AuxiliaryOS preview`;
 			document.getElementById("meta").textContent =
 				`${info.app}  output ${info.width}×${info.height} @ ${info.dpi} dpi`;
