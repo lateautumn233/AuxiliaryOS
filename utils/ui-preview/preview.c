@@ -75,6 +75,7 @@ typedef struct preview_message{
 	uint32_t flags,opacity,width,height,stride;
 	int64_t x,y;
 	uint64_t presents,map_size,stamp;
+	uint32_t buffer;         /* MSG_WINDOW: which of the window's two front buffers holds the frame */
 	char title[WINDOW_TITLE_MAX];
 	char application[WINDOW_APPLICATION_ID_MAX];
 	struct window_event event;
@@ -89,9 +90,21 @@ typedef struct preview_window{
 	/* Host side of a client's window: which client, and its slot there. */
 	int client;
 	uint32_t remote;
-	/* Client side: what the host last heard. */
+	/* Host side: the client's two front buffers as mapped here. */
+	uint8_t*host_map[2];
+	size_t host_map_size[2];
+	/*
+	 * Client side: what the host last heard, and two front buffers. The app draws
+	 * its next frame into its own buffer while the host may still be compositing
+	 * the last one, so each presented frame is copied whole into the front buffer
+	 * the host is not showing, and only those are shared.
+	 */
 	uint64_t sent_stamp;
-	int sent_fd;
+	int front_fd[2];
+	uint8_t*front[2];
+	size_t front_size;
+	int front_last;
+	bool front_sent[2];
 }preview_window;
 
 typedef struct preview_client{
@@ -252,6 +265,7 @@ static int receive_message(int fd,preview_message*message,int*passed_fd){
 /* ------------------------------------------------------------ stacking */
 
 static void set_focus(preview_window*window);
+static void client_snapshot(preview_window*window);
 
 /* Host: set when one of its own windows presents, so a wait on the bus ends and the pump flushes. */
 static int present_wake=-1;
@@ -263,6 +277,8 @@ static int restack_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	/* PREVIEW_TRACE=1 names every call an app makes on its windows. */
 	if(getenv("PREVIEW_TRACE"))fprintf(stderr,"preview: window %u %s\n",fake->info.id,method);
 	if(present_wake>=0&&!strcmp(method,"Present"))(void)eventfd_write(present_wake,1);
+	/* An app's frame is whole when it presents; the host gets a copy of it, not the buffer it draws next into. */
+	if(host_fd>=0&&!strcmp(method,"Present"))client_snapshot(window);
 	if(!strcmp(method,"Restack")){
 		(void)window_fake_arg_bool(args,"raise",&raise);
 		window->z=raise?++z_top:--z_bottom;
@@ -490,7 +506,11 @@ static void drop_window(preview_window*window){
 	if(window==hover)hover=NULL;
 	if(window==pressed)pressed=NULL;
 	if(window==focus)focus=NULL;
-	if(window->fake.pixels)(void)munmap(window->fake.pixels,window->fake.pixels_size);
+	if(window->client>=0){
+		/* A client's window: its pixels are the mapped front buffers. */
+		for(int index=0;index<2;index++)
+			if(window->host_map[index])(void)munmap(window->host_map[index],window->host_map_size[index]);
+	}else if(window->fake.pixels)(void)munmap(window->fake.pixels,window->fake.pixels_size);
 	memset(window,0,sizeof(*window));
 	window->client=-1;
 }
@@ -531,14 +551,19 @@ static void client_message(int client,const preview_message*message,int fd){
 		break;
 	case MSG_WINDOW:
 		if(!(window=client_window(client,message->window,true))){if(fd>=0)close(fd);return;}
+		if(message->buffer>1){if(fd>=0)close(fd);return;}
 		if(fd>=0){
+			uint32_t buffer=message->buffer;
 			void*pixels=mmap(NULL,(size_t)message->map_size,PROT_READ,MAP_SHARED,fd,0);
 			close(fd);
 			if(pixels==MAP_FAILED)return;
-			if(window->fake.pixels)(void)munmap(window->fake.pixels,window->fake.pixels_size);
-			window->fake.pixels=pixels;
-			window->fake.pixels_size=(size_t)message->map_size;
+			if(window->host_map[buffer])(void)munmap(window->host_map[buffer],window->host_map_size[buffer]);
+			window->host_map[buffer]=pixels;
+			window->host_map_size[buffer]=(size_t)message->map_size;
 		}
+		/* Show the front buffer that holds this frame; the client fills the other one next. */
+		window->fake.pixels=window->host_map[message->buffer];
+		window->fake.pixels_size=window->fake.pixels?window->host_map_size[message->buffer]:0;
 		{
 			bool was_visible=visible(window);
 			gui_window_info*info=&window->fake.info;
@@ -622,36 +647,75 @@ static uint64_t client_stamp(const preview_window*window){
 	return window_stamp(&window->fake);
 }
 
+static void front_free(preview_window*window){
+	for(int index=0;index<2;index++){
+		if(window->front[index])(void)munmap(window->front[index],window->front_size);
+		if(window->front_fd[index]>=0)close(window->front_fd[index]);
+		window->front[index]=NULL,window->front_fd[index]=-1,window->front_sent[index]=false;
+	}
+	window->front_size=0,window->front_last=-1;
+}
+
+/* A frame was presented: copy it whole into the front buffer the host is not showing. */
+static void client_snapshot(preview_window*window){
+	window_fake*fake=&window->fake;
+	int next;
+	if(!fake->pixels||!fake->pixels_size)return;
+	if(window->front_size!=fake->pixels_size){
+		front_free(window);
+		for(int index=0;index<2;index++){
+			int fd=memfd_create("ui-preview-front",MFD_CLOEXEC);
+			void*map;
+			if(fd<0||ftruncate(fd,(off_t)fake->pixels_size)<0||
+				(map=mmap(NULL,fake->pixels_size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0))==MAP_FAILED){
+				if(fd>=0)close(fd);
+				front_free(window);
+				return;
+			}
+			window->front_fd[index]=fd,window->front[index]=map;
+		}
+		window->front_size=fake->pixels_size;
+	}
+	next=window->front_last==0?1:0;
+	memcpy(window->front[next],fake->pixels,fake->pixels_size);
+	window->front_last=next;
+}
+
 static void client_publish(void){
 	for(size_t index=0;index<PREVIEW_WINDOWS;index++){
 		preview_window*window=&windows[index];
 		window_fake*fake=&window->fake;
 		preview_message message;
-		int pass=-1;
+		int pass=-1,buffer;
 		if(!window->used)continue;
 		if(!fake->created){
 			if(window->sent_stamp){
 				message=(preview_message){.type=MSG_GONE,.window=(uint32_t)index};
 				(void)send_message(host_fd,&message,-1);
-				window->sent_stamp=0,window->sent_fd=-1;
+				window->sent_stamp=0;
+				front_free(window);
 			}
 			continue;
 		}
-		if(!fake->pixels||client_stamp(window)==window->sent_stamp)continue;
-		if(fake->buffer_fd!=window->sent_fd)pass=fake->buffer_fd;
+		/* Nothing to show until a frame of the current size was presented and copied. */
+		if(window->front_last<0||window->front_size!=fake->pixels_size||
+			client_stamp(window)==window->sent_stamp)continue;
+		buffer=window->front_last;
+		if(!window->front_sent[buffer])pass=window->front_fd[buffer];
 		message=(preview_message){
 			.type=MSG_WINDOW,.window=(uint32_t)index,.pid=getpid(),
 			.flags=fake->info.flags,.opacity=fake->info.opacity,
 			.width=fake->info.width,.height=fake->info.height,.stride=(uint32_t)fake->info.stride,
 			.x=fake->info.x,.y=fake->info.y,
-			.presents=fake->presents,.map_size=fake->pixels_size,.stamp=client_stamp(window),
+			.presents=fake->presents,.map_size=window->front_size,.stamp=client_stamp(window),
+			.buffer=(uint32_t)buffer,
 			.event={.window_id=fake->info.id},
 		};
 		memcpy(message.title,fake->title,sizeof(message.title));
 		memcpy(message.application,window->application,sizeof(message.application));
 		if(send_message(host_fd,&message,pass)==0){
 			window->sent_stamp=message.stamp;
-			window->sent_fd=fake->buffer_fd;
+			window->front_sent[buffer]=true;
 		}
 	}
 }
@@ -746,7 +810,8 @@ struct aux_lv_window*preview_window_create(const struct aux_lv_window_create*opt
 	window->z=++z_top;
 	window->birth=++births;
 	window->client=-1;
-	window->sent_fd=-1;
+	window->front_fd[0]=window->front_fd[1]=-1;
+	window->front_last=-1;
 	window->used=true;
 	if(options->application)
 		strncpy(window->application,options->application,sizeof(window->application)-1);
