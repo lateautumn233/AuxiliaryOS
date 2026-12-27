@@ -98,3 +98,33 @@ qcom_panel_dsc_rc qcom_panel_dsc_overrides(const void*fdt,int panel){
 	if(pack)return qcom_panel_dsc_rc_of(panel_description_select(pack->data,pack->size,fdt,panel));
 	return qcom_panel_dsc_rc_of(panel_description_select(panel_embedded_data,(size_t)panel_embedded_size,fdt,panel));
 }
+
+#define PANEL_PBRT_ENTRIES 256
+#define PANEL_PBRT_BYTES (PANEL_PBRT_ENTRIES*2)
+
+const uint8_t*qcom_panel_pbrt_of(const void*description,size_t*length){
+	int size=0;
+	const uint8_t*table;
+	uint16_t prev=0;
+	if(length)*length=0;
+	if(!description)return NULL;
+	table=fdt_getprop(description,0,"auxiliaryos,backlight-pbrt-table",&size);
+	if(!table||size!=PANEL_PBRT_BYTES)return NULL;
+	/* Only entry 0 may be 0 (sends DCS 51 00 00); entries must rise to 65535. */
+	for(size_t i=0;i<PANEL_PBRT_ENTRIES;i++){
+		uint16_t value=(uint16_t)table[i*2]|((uint16_t)table[i*2+1]<<8);
+		if(!i){
+			if(value)return NULL;
+		}else if(!value||value<prev)return NULL;
+		prev=value;
+	}
+	if(prev!=UINT16_MAX)return NULL;
+	if(length)*length=PANEL_PBRT_BYTES;
+	return table;
+}
+
+const uint8_t*qcom_panel_pbrt(const void*fdt,int panel,size_t*length){
+	const panel_description_pack*pack=__atomic_load_n(&pack_override,__ATOMIC_ACQUIRE);
+	if(pack)return qcom_panel_pbrt_of(panel_description_select(pack->data,pack->size,fdt,panel),length);
+	return qcom_panel_pbrt_of(panel_description_select(panel_embedded_data,(size_t)panel_embedded_size,fdt,panel),length);
+}

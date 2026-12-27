@@ -34,6 +34,7 @@ typedef enum acpi_panel_display{
 
 extern char*acpi_panel_rom(const void*fdt,acpi_panel_display index,size_t*length,const struct acpi_namespace*ns,acpi_panel_reset*line);
 extern char*acpi_panel_xml(const void*fdt,size_t*length);
+extern const uint8_t*acpi_panel_pbrt(const void*fdt,acpi_panel_display index,size_t*length);
 
 #define ACPI_PANEL_MAX_RAILS 8
 

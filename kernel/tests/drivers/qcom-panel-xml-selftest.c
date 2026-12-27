@@ -5,6 +5,7 @@
 #include<defines.h>
 #include"../../drivers/interaction/display/qcom/panels.h"
 #include<kernel/firmware/acpi-dt.h>
+#include"../../drivers/interaction/display/qcom/panel-dsc.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
@@ -24,6 +25,8 @@ static const char*const panel_xml_tear_numbers[]={
 	"qcom,mdss-tear-check-sync-threshold-start","qcom,mdss-tear-check-rd-ptr-trigger-intr",
 	"qcom,mdss-tear-check-sync-init-val",
 };
+
+extern bool panel_xml_pbrt;
 
 static int panel_xml_add_timing(fdt tree,const char*name,uint32_t rate){
 	const fdt32_t topology[]={cpu_to_fdt32(2),cpu_to_fdt32(2),cpu_to_fdt32(1)};
@@ -390,6 +393,55 @@ static int qcom_panel_xml_selftest(void){
 	check(panel_xml_has(xml,"<BacklightType>11</BacklightType>")&&!panel_xml_has(xml,"BacklightDcs"),
 		"write no DCS range for a brightness the panel does not control");
 	#undef DCS
+
+	{
+		uint8_t desc[1024],table[512];
+		panel_description_pack pack={desc,sizeof(desc)};
+		size_t pbrt_length=0;
+		const bool pbrt_enabled=panel_xml_pbrt;
+		int match;
+		for(size_t i=0;i<256;i++){
+			uint16_t value=i==0?0:(i==255?65535U:(uint16_t)(i*256U));
+			table[i*2]=(uint8_t)(value&0xffU);
+			table[i*2+1]=(uint8_t)(value>>8);
+		}
+		check(fdt_create_empty_tree(desc,sizeof(desc))>=0&&
+			fdt_setprop_string(desc,0,"compatible","auxiliaryos,panel-description")>=0&&
+			fdt_setprop(desc,0,"auxiliaryos,backlight-pbrt-table",table,sizeof(table))>=0&&
+			(match=fdt_add_subnode(desc,0,"match-downstream"))>=0&&
+			fdt_setprop_string(desc,match,"qcom,mdss-dsi-panel-name","command mode dsc panel")>=0,
+			"build a panel description with a 512-byte PBRT table");
+		panel_description_set_pack(&pack);
+		panel_xml_pbrt=false;
+		check(!acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length)&&!pbrt_length,
+			"withhold PBRT by default while the driver applies gamma");
+		panel_xml_pbrt=true;
+		const uint8_t*pbrt=acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length);
+		check(pbrt&&pbrt_length==sizeof(table)&&!memcmp(pbrt,table,sizeof(table)),
+			"expose the validated 512-byte PBRT table when enabled");
+		/* Reject wrong length, nonzero entry 0, zero entry 1, non-monotonic, and max != 65535. */
+		check(fdt_setprop(desc,0,"auxiliaryos,backlight-pbrt-table",table,sizeof(table)-2)>=0&&
+			!acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length),
+			"reject a PBRT table that is not 512 bytes");
+		table[0]=1;
+		check(fdt_setprop(desc,0,"auxiliaryos,backlight-pbrt-table",table,sizeof(table))>=0&&
+			!acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length),
+			"reject a PBRT table with a nonzero entry 0");
+		table[0]=0;table[2]=0;table[3]=0;
+		check(fdt_setprop(desc,0,"auxiliaryos,backlight-pbrt-table",table,sizeof(table))>=0&&
+			!acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length),
+			"reject a PBRT table with a zero entry 1");
+		table[2]=0;table[3]=2;table[4]=0;table[5]=1;
+		check(fdt_setprop(desc,0,"auxiliaryos,backlight-pbrt-table",table,sizeof(table))>=0&&
+			!acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length),
+			"reject a non-monotonic PBRT table");
+		table[4]=0;table[5]=2;table[510]=0xfe;
+		check(fdt_setprop(desc,0,"auxiliaryos,backlight-pbrt-table",table,sizeof(table))>=0&&
+			!acpi_panel_pbrt(tree,ACPI_PANEL_PRIMARY,&pbrt_length),
+			"reject a PBRT table that does not end at 65535");
+		panel_description_set_pack(NULL);
+		panel_xml_pbrt=pbrt_enabled;
+	}
 
 	check(!panel_xml_set_flag(tree,"qcom,mdss-dsi-te-check-enable",false),"drop te-check-enable");
 	REBUILD();

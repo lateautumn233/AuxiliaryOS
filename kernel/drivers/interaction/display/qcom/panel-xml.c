@@ -1000,3 +1000,24 @@ size_t acpi_panel_rails(const void*fdt,acpi_panel_display index,acpi_panel_rail 
 	}
 	return count;
 }
+
+/*
+ * panel_xml.pbrt=1 publishes the primary panel's 256-entry PBRT brightness
+ * table on GPU0. Off by default because qcdx 4008 already applies gamma 2.2
+ * to DCS 0x51; enable only with the linear unified display driver.
+ */
+bool panel_xml_pbrt;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(panel_xml_pbrt){
+	.key="panel_xml.pbrt=",.type=cmd_cb_bool,
+	.target.boolean=&panel_xml_pbrt,.val_len=sizeof(panel_xml_pbrt),
+};
+#endif
+
+const uint8_t*acpi_panel_pbrt(const void*fdt,acpi_panel_display index,size_t*length){
+	if(length)*length=0;
+	if(!panel_xml_pbrt)return NULL;
+	int display=panel_display(fdt,&panel_bindings[index]),panel=panel_find(fdt,index,display);
+	if(panel<0)return NULL;
+	return qcom_panel_pbrt(fdt,panel,length);
+}

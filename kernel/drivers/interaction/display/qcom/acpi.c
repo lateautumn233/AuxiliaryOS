@@ -245,6 +245,22 @@ static void graphics_add_panel_rom(aml_bytes*device,const void*fdt,int mdss,acpi
 	}
 }
 
+/* PBRT(panel_id, size) returns the primary panel's 512-byte brightness table. */
+static void graphics_add_pbrt(aml_bytes*device,const void*fdt){
+	size_t length=0;
+	const uint8_t*table=acpi_panel_pbrt(fdt,ACPI_PANEL_PRIMARY,&length);
+	aml_bytes buffer,body;
+	if(!table||length!=512)return;
+	aml_bytes_init(&buffer);
+	aml_gen_buffer(&buffer,table,length);
+	aml_bytes_init(&body);
+	aml_gen_return(&body,&buffer);
+	aml_gen_method(device,"PBRT",2,false,&body);
+	acpi_dt_info("PBRT %u bytes",(unsigned)length);
+	aml_bytes_free(&body);
+	aml_bytes_free(&buffer);
+}
+
 static int graphics_find_dp(const void*fdt,int mdss){
 	int dp;
 	fdt_for_each_subnode(dp,fdt,mdss)
@@ -437,6 +453,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_add_resi(&device,entries,count);
 	graphics_add_child_devices(&device);
 	for(int i=0;i<ACPI_PANEL_DISPLAYS;i++)graphics_add_panel_rom(&device,fdt,mdss,i,xml[i],lengths[i]);
+	graphics_add_pbrt(&device,fdt);
 	graphics_add_dp_config(&device,fdt,mdss);
 	dsdt_add_tree_compatible_id(&device);
 	aml_bytes_init(&properties);
