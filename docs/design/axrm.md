@@ -10,8 +10,11 @@ of usable runs separated by pages owned by the previous system.
 For a native handoff with a validated unusable bitmap, the EFI producer
 appends one AXRM table to a copy of the XSDT. It updates the XSDT and
 RSDP checksums. The boot preflight creates the tables before asking for
-the map. The formatter tries to stay below 464 descriptors, leaving
-room for subsequent allocations under the 512-entry preflight limit.
+the map. The formatter tries to stay below 700 descriptors, leaving
+room for subsequent allocations under a 768-entry preflight limit.
+Windows 10.0.28000's boot manager and OS loader keep 1024 static
+descriptors before their heap exists (KB4020050's 512 is Windows 10's),
+but on Warsaw a map of up to 960 ended in automatic repair, twice.
 
 The loader needs conventional memory before ExitBootServices. Folding
 every small free block into host boot services data can starve it when
@@ -35,7 +38,7 @@ The short map does not depend on AXRM. After a kexec handover every loader
 gets the same one, whatever limit it states; without a table each run it
 withholds counts as lost in that warning. The run that costs the fewest pages
 for each descriptor saved goes first, and no run is too large to go. EFI
-allocations cannot be left out: a map that stays above 512 descriptors
+allocations cannot be left out: a map that stays above 768 descriptors
 because of them is reported as an error.
 
 `efi_axrm=0` on the AuxOS command line leaves the table out. The next OS

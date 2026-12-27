@@ -13,6 +13,18 @@
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-domain.h>
 
+/*
+ * After a kexec handover the map is cut down to what a boot library takes
+ * before its heap exists. Windows' boot manager and OS loader (10.0.28000)
+ * keep 1024 static descriptors (BlInitializeLibrary sets
+ * MmGlobalMemoryDescriptorCount; KB4020050's 512 is Windows 10's). On Warsaw
+ * a map of up to 960 sent Windows to automatic repair twice; up to 700
+ * boots, with 13.7 GiB visible where 464 gave 11.4. The target leaves room
+ * for the descriptors the loaders' first allocations split off.
+ */
+#define EFI_MAP_LOADER_LIMIT 768U
+#define EFI_MAP_TARGET 700U
+
 typedef struct efi_map_page_snapshot{
 	efi_memory_type type;
 	mm_physical_use use;

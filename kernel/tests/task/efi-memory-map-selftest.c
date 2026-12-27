@@ -21,6 +21,8 @@
 
 #define MAP_CAPACITY 4096U
 #define EFI_MAP_TEST_BLOCK (UINT64_C(2)*0x100000)
+/* EFI pages enough to fill the map past the limit with what lies around them */
+#define EFI_MAP_TEST_FIXED (EFI_MAP_LOADER_LIMIT*200U/512U)
 
 static unsigned passed,failed;
 
@@ -175,8 +177,8 @@ static void scattered_ram(void){
 	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*step*PAGE_SIZE,1+i*7919%97};
 	/* After a kexec these made-up addresses count as unusable, and the table may not name them. */
 	bool named=!mm_unusable_active();
-	check(efi_map_compact_runs(runs,AXRM_RUNS,0,table,&lost)<=512&&(!named||!lost),"as many runs as the table holds lose nothing");
-	check(efi_map_compact_runs(runs,many,0,table,&lost)<=512,"more runs than the table holds keep the map short");
+	check(efi_map_compact_runs(runs,AXRM_RUNS,0,table,&lost)<=EFI_MAP_LOADER_LIMIT&&(!named||!lost),"as many runs as the table holds lose nothing");
+	check(efi_map_compact_runs(runs,many,0,table,&lost)<=EFI_MAP_LOADER_LIMIT,"more runs than the table holds keep the map short");
 	check(table->count==(named?AXRM_RUNS:0),"the table of deferred runs is full");
 	for(size_t i=0;i<table->count;i++){
 		size_t at=(table->runs[i].base-first)/(step*PAGE_SIZE);
@@ -187,57 +189,57 @@ static void scattered_ram(void){
 	check(!named||(lost&&lost<=(many-AXRM_RUNS)*least),"only runs no larger than the ones kept are lost");
 	uint64_t total=0;
 	for(size_t i=0;i<many;i++)total+=runs[i].pages;
-	check(efi_map_compact_runs(runs,many,0,NULL,&lost)<=512,"without a table the map is as short");
+	check(efi_map_compact_runs(runs,many,0,NULL,&lost)<=EFI_MAP_LOADER_LIMIT,"without a table the map is as short");
 	/* About a hundred runs have 97 pages and as many have 96. */
 	check(lost<=total-200*96,"without a table the largest runs stay in the map");
-	check(efi_map_compact_runs(runs,many,120,NULL,&lost)<=512,"runs behind scattered EFI pages are still shortened");
+	check(efi_map_compact_runs(runs,many,120,NULL,&lost)<=EFI_MAP_LOADER_LIMIT,"runs behind scattered EFI pages are still shortened");
 	/* Whole free blocks right between reserved ones: no host data beside them to join. */
 	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*2*EFI_MAP_TEST_BLOCK,EFI_MAP_TEST_BLOCK/PAGE_SIZE};
-	check(efi_map_compact_runs(runs,2000,0,NULL,&lost)<=512&&lost&&lost<=1800*(EFI_MAP_TEST_BLOCK/PAGE_SIZE),
+	check(efi_map_compact_runs(runs,2000,0,NULL,&lost)<=EFI_MAP_LOADER_LIMIT&&lost&&lost<=1800*(EFI_MAP_TEST_BLOCK/PAGE_SIZE),
 		"whole free blocks between reserved ones shorten the map too");
-	check(efi_map_compact_runs(runs,2000,0,table,&lost)<=512&&(!named||!lost),"with a table they are deferred, not lost");
+	check(efi_map_compact_runs(runs,2000,0,table,&lost)<=EFI_MAP_LOADER_LIMIT&&(!named||!lost),"with a table they are deferred, not lost");
 	check(efi_map_compact_runs(runs,200,0,NULL,&lost)==399&&!lost,"a map that fits is left alone");
 	/* Scattered EFI pages fill the map: the host pages around them go, not the large runs. */
 	for(size_t i=0;i<20;i++)runs[i]=(axrm_run){first+i*400*EFI_MAP_TEST_BLOCK,200*EFI_MAP_TEST_BLOCK/PAGE_SIZE};
 	check(efi_map_compact_runs(runs,20,0,NULL,&lost)==39&&!lost,"large runs stay in a map that fits");
-	check(efi_map_compact_runs(runs,20,200,NULL,&lost)<=512&&lost&&lost<=400,"pages beside EFI ones go before large runs");
+	check(efi_map_compact_runs(runs,20,EFI_MAP_TEST_FIXED,NULL,&lost)<=EFI_MAP_LOADER_LIMIT&&lost&&lost<=2*EFI_MAP_TEST_FIXED,"pages beside EFI ones go before large runs");
 	/* Unaligned, they have host data on both sides. */
 	for(size_t i=0;i<20;i++)runs[i].base+=PAGE_SIZE;
-	check(efi_map_compact_runs(runs,20,200,NULL,&lost)<=512&&lost&&lost<=20*EFI_MAP_TEST_BLOCK/PAGE_SIZE,
+	check(efi_map_compact_runs(runs,20,EFI_MAP_TEST_FIXED,NULL,&lost)<=EFI_MAP_LOADER_LIMIT&&lost&&lost<=20*EFI_MAP_TEST_BLOCK/PAGE_SIZE,
 		"nor do large unaligned runs");
 	/* Few whole free blocks among many larger runs of host data, each short of two whole blocks. */
-	for(size_t i=0;i<520;i++)runs[i]=(axrm_run){first+i*4*EFI_MAP_TEST_BLOCK+(i<20?0:PAGE_SIZE),
+	for(size_t i=0;i<EFI_MAP_LOADER_LIMIT+8;i++)runs[i]=(axrm_run){first+i*4*EFI_MAP_TEST_BLOCK+(i<20?0:PAGE_SIZE),
 		i<20?EFI_MAP_TEST_BLOCK/PAGE_SIZE:EFI_MAP_TEST_BLOCK/PAGE_SIZE+300};
-	check(efi_map_compact_runs(runs,520,0,NULL,&lost)<=512&&lost&&!(lost%(EFI_MAP_TEST_BLOCK/PAGE_SIZE+300)),
+	check(efi_map_compact_runs(runs,EFI_MAP_LOADER_LIMIT+8,0,NULL,&lost)<=EFI_MAP_LOADER_LIMIT&&lost&&!(lost%(EFI_MAP_TEST_BLOCK/PAGE_SIZE+300)),
 		"the last free blocks stay for the loader");
 	/* Large runs in such numbers that some have to go. */
 	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+PAGE_SIZE+i*400*EFI_MAP_TEST_BLOCK,200*EFI_MAP_TEST_BLOCK/PAGE_SIZE};
-	check(efi_map_compact_runs(runs,1000,200,NULL,&lost)<=512&&lost,"no run is too large to shorten the map");
-	/* Around the 464 descriptors aimed at and the 512 a loader takes. */
+	check(efi_map_compact_runs(runs,2*EFI_MAP_LOADER_LIMIT,EFI_MAP_TEST_FIXED,NULL,&lost)<=EFI_MAP_LOADER_LIMIT&&lost,"no run is too large to shorten the map");
+	/* Around the descriptors aimed at and the limit a loader takes. */
 	bool within=true,whole=true;
 	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*step*PAGE_SIZE,1+i*7919%97};
-	for(size_t i=230;i<=260;i++){
+	for(size_t i=EFI_MAP_TARGET/2-2;i<=EFI_MAP_LOADER_LIMIT/2+4;i++){
 		size_t entries=efi_map_compact_runs(runs,i,0,NULL,&lost);
-		within&=entries<=464;
-		whole&=2*i-1>464||(entries==2*i-1&&!lost);
+		within&=entries<=EFI_MAP_TARGET;
+		whole&=2*i-1>EFI_MAP_TARGET||(entries==2*i-1&&!lost);
 	}
 	check(within,"maps around the limits are short");
 	check(whole,"a map as long as the target is left alone");
 	/* An EFI page and the reservation before it stay, the host pages around them can go. */
-	for(size_t fixed=230;fixed<=255;fixed++)
-		for(size_t i=1;i<=3;i++)within&=efi_map_compact_runs(runs,i,fixed,NULL,&lost)<=512;
+	for(size_t fixed=EFI_MAP_TARGET/2-2;fixed<EFI_MAP_LOADER_LIMIT/2;fixed++)
+		for(size_t i=1;i<=3;i++)within&=efi_map_compact_runs(runs,i,fixed,NULL,&lost)<=EFI_MAP_LOADER_LIMIT;
 	check(within,"a map stays above the limit only when nothing can be saved");
-	check(efi_map_compact_runs(runs,1,257,NULL,&lost)>512,"EFI pages alone can be too many");
+	check(efi_map_compact_runs(runs,1,EFI_MAP_LOADER_LIMIT/2+1,NULL,&lost)>EFI_MAP_LOADER_LIMIT,"EFI pages alone can be too many");
 done:
 	free(runs);
 	free(table);
 }
 
-/* However the previous system left RAM, a loader with room for 512 descriptors takes the map. */
+/* However the previous system left RAM, a loader with room for EFI_MAP_LOADER_LIMIT descriptors takes the map. */
 static void handover_map(efi_domain*domain,efi_memory_descriptor*map){
 	size_t count=0;
 	uintn_t key=0;
-	if(mm_unusable_active()&&read_map(domain,map,&count,&key))check(count<=512,"the map after a kexec is short");
+	if(mm_unusable_active()&&read_map(domain,map,&count,&key))check(count<=EFI_MAP_LOADER_LIMIT,"the map after a kexec is short");
 }
 
 static int efi_memory_map_selftest(void){

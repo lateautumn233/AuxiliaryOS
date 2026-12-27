@@ -22,11 +22,10 @@
 
 /*
  * A kexec bitmap can split RAM into thousands of runs. Keep room for
- * loader allocations in a 512-entry bootstrap map. Scratch is protected
- * by efi_map_snapshot_lock. The private types never reach the cache.
+ * loader allocations in the loader's bootstrap map (EFI_MAP_LOADER_LIMIT).
+ * Scratch is protected by efi_map_snapshot_lock. The private types never
+ * reach the cache.
  */
-#define EFI_MAP_TARGET 464U
-#define EFI_MAP_LOADER_LIMIT 512U
 /* Leave most descriptors for reservations, images and host data. */
 #define EFI_MAP_FREE_RUNS 24U
 #define EFI_MAP_HOST_DATA ((efi_memory_type)(efi_max_memory_type+1))
