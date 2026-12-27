@@ -27,6 +27,7 @@ static const char*const panel_xml_tear_numbers[]={
 };
 
 extern bool panel_xml_pbrt;
+extern bool panel_xml_chromaticity;
 
 static int panel_xml_add_timing(fdt tree,const char*name,uint32_t rate){
 	const fdt32_t topology[]={cpu_to_fdt32(2),cpu_to_fdt32(2),cpu_to_fdt32(1)};
@@ -441,6 +442,50 @@ static int qcom_panel_xml_selftest(void){
 			"reject a PBRT table that does not end at 65535");
 		panel_description_set_pack(NULL);
 		panel_xml_pbrt=pbrt_enabled;
+	}
+
+	{
+		static const uint8_t chroma[10]={7,135,175,81,63,183,34,13,78,82};
+		uint8_t desc[512];
+		panel_description_pack pack={desc,sizeof(desc)};
+		const bool chroma_enabled=panel_xml_chromaticity;
+		int match;
+		check(fdt_create_empty_tree(desc,sizeof(desc))>=0&&
+			fdt_setprop_string(desc,0,"compatible","auxiliaryos,panel-description")>=0&&
+			fdt_setprop(desc,0,"auxiliaryos,edid-chromaticity",chroma,sizeof(chroma))>=0&&
+			fdt_setprop(desc,0,"auxiliaryos,wide-gamut",NULL,0)>=0&&
+			(match=fdt_add_subnode(desc,0,"match-downstream"))>=0&&
+			fdt_setprop_string(desc,match,"qcom,mdss-dsi-panel-name","command mode dsc panel")>=0,
+			"build a panel description with EDID chromaticity and wide gamut");
+		panel_description_set_pack(&pack);
+		panel_xml_chromaticity=false;
+		REBUILD();
+		check(xml&&!panel_xml_has(xml,"Red.GreenBits")&&!panel_xml_has(xml,"InterfaceWideGamut"),
+			"withhold optional EDID chromaticity and wide gamut by default");
+		panel_xml_chromaticity=true;
+		REBUILD();
+		check(xml&&panel_xml_has(xml,
+			"<Group id=\"EDID Configuration\">\n"
+			" <Red.GreenBits>7</Red.GreenBits>\n"
+			" <Blue.WhiteBits>135</Blue.WhiteBits>\n"
+			" <RedX>175</RedX>\n"
+			" <RedY>81</RedY>\n"
+			" <GreenX>63</GreenX>\n"
+			" <GreenY>183</GreenY>\n"
+			" <BlueX>34</BlueX>\n"
+			" <BlueY>13</BlueY>\n"
+			" <WhiteX>78</WhiteX>\n"
+			" <WhiteY>82</WhiteY>\n"
+			"</Group>\n")&&
+			panel_xml_has(xml," <InterfaceWideGamut>True</InterfaceWideGamut>\n"),
+			"emit EDID chromaticity tags and InterfaceWideGamut when enabled");
+		check(fdt_setprop(desc,0,"auxiliaryos,edid-chromaticity",chroma,9)>=0,
+			"shorten chromaticity property to 9 bytes");
+		REBUILD();
+		check(xml&&!panel_xml_has(xml,"Red.GreenBits")&&!panel_xml_has(xml,"InterfaceWideGamut"),
+			"omit malformed chromaticity property and wide gamut flag");
+		panel_description_set_pack(NULL);
+		panel_xml_chromaticity=chroma_enabled;
 	}
 
 	check(!panel_xml_set_flag(tree,"qcom,mdss-dsi-te-check-enable",false),"drop te-check-enable");

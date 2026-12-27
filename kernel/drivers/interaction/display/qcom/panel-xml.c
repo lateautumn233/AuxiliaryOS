@@ -689,6 +689,19 @@ static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel,const c
 	panel_put(buffer," <LowBatteryClearScreen>True</LowBatteryClearScreen>\n <SetAfterRenderLogo>True</SetAfterRenderLogo>\n</Group>\n");
 }
 
+/*
+ * panel_xml.chromaticity=1 emits optional per-panel EDID chromaticity bytes
+ * (25..34) and InterfaceWideGamut from a panel description. Off by default so
+ * single-unit factory measurements are never applied to other units.
+ */
+bool panel_xml_chromaticity;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(panel_xml_chromaticity){
+	.key="panel_xml.chromaticity=",.type=cmd_cb_bool,
+	.target.boolean=&panel_xml_chromaticity,.val_len=sizeof(panel_xml_chromaticity),
+};
+#endif
+
 static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display,const panel_binding*binding,
 			const acpi_namespace*ns,acpi_panel_reset*line){
 	panel_timing timings[PANEL_MAX_TIMINGS];
@@ -728,19 +741,33 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display
 	}
 	panel_put(buffer,"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
 	panel_put(buffer,"<PanelDescription>%s</PanelDescription>\n",name);
+	qcom_panel_chromaticity chroma=panel_xml_chromaticity
+		?qcom_panel_chromaticity_get(fdt,panel)
+		:(qcom_panel_chromaticity){0};
 	/* Range-checked at full width: a 64-bit cell must not wrap into range. */
-	uint64_t size_w,size_h;
-	if(acpi_dt_panel_size(fdt,panel,&size_w,&size_h)&&size_w<=4095U&&size_h<=4095U){
-		uint32_t phys_w=(uint32_t)size_w,phys_h=(uint32_t)size_h;
-		uint32_t w_cm=MIN((phys_w+5U)/10U,255U);
-		uint32_t h_cm=MIN((phys_h+5U)/10U,255U);
+	uint64_t size_w=0,size_h=0;
+	bool has_size=acpi_dt_panel_size(fdt,panel,&size_w,&size_h)&&size_w<=4095U&&size_h<=4095U;
+	if(has_size||chroma.valid){
 		panel_put(buffer,"<Group id=\"EDID Configuration\">\n");
-		panel_put(buffer," <HorizontalScreenSize>%u</HorizontalScreenSize>\n",w_cm?:1U);
-		panel_put(buffer," <VerticalScreenSize>%u</VerticalScreenSize>\n",h_cm?:1U);
-		panel_put(buffer," <HorizontalScreenSizeMM>%u</HorizontalScreenSizeMM>\n",phys_w&0xffU);
-		panel_put(buffer," <VerticalScreenSizeMM>%u</VerticalScreenSizeMM>\n",phys_h&0xffU);
-		panel_put(buffer," <HorizontalVerticalScreenSizeMM>%u</HorizontalVerticalScreenSizeMM>\n",
-			((phys_w>>4)&0xf0U)|((phys_h>>8)&0x0fU));
+		if(has_size){
+			uint32_t phys_w=(uint32_t)size_w,phys_h=(uint32_t)size_h;
+			uint32_t w_cm=MIN((phys_w+5U)/10U,255U);
+			uint32_t h_cm=MIN((phys_h+5U)/10U,255U);
+			panel_put(buffer," <HorizontalScreenSize>%u</HorizontalScreenSize>\n",w_cm?:1U);
+			panel_put(buffer," <VerticalScreenSize>%u</VerticalScreenSize>\n",h_cm?:1U);
+			panel_put(buffer," <HorizontalScreenSizeMM>%u</HorizontalScreenSizeMM>\n",phys_w&0xffU);
+			panel_put(buffer," <VerticalScreenSizeMM>%u</VerticalScreenSizeMM>\n",phys_h&0xffU);
+			panel_put(buffer," <HorizontalVerticalScreenSizeMM>%u</HorizontalVerticalScreenSizeMM>\n",
+				((phys_w>>4)&0xf0U)|((phys_h>>8)&0x0fU));
+		}
+		if(chroma.valid){
+			static const char*const tags[10]={
+				"Red.GreenBits","Blue.WhiteBits",
+				"RedX","RedY","GreenX","GreenY","BlueX","BlueY","WhiteX","WhiteY",
+			};
+			for(size_t i=0;i<ARRAY_SIZE(tags);i++)
+				panel_put(buffer," <%s>%u</%s>\n",tags[i],(unsigned)chroma.bytes[i],tags[i]);
+		}
 		panel_put(buffer,"</Group>\n");
 	}
 	panel_put(buffer,"<Group id=\"Active Timing\">\n");
@@ -766,6 +793,8 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display
 	panel_put(buffer,"<Group id=\"Display Interface\">\n");
 	panel_put(buffer," <InterfaceType>%u</InterfaceType>\n",video?PANEL_INTERFACE_DSI_VIDEO:PANEL_INTERFACE_DSI_COMMAND);
 	panel_put(buffer," <InterfaceColorFormat>%u</InterfaceColorFormat>\n",interface);
+	if(chroma.valid&&chroma.wide_gamut)
+		panel_put(buffer," <InterfaceWideGamut>True</InterfaceWideGamut>\n");
 	panel_put(buffer,"</Group>\n");
 	panel_put(buffer,"<Group id=\"DSI Interface\">\n");
 	panel_put(buffer," <DSIChannelId>%u</DSIChannelId>\n",video?PANEL_DSI_CHANNEL_VIDEO:PANEL_DSI_CHANNEL_COMMAND);

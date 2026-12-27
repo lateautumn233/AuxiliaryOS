@@ -128,3 +128,22 @@ const uint8_t*qcom_panel_pbrt(const void*fdt,int panel,size_t*length){
 	if(pack)return qcom_panel_pbrt_of(panel_description_select(pack->data,pack->size,fdt,panel),length);
 	return qcom_panel_pbrt_of(panel_description_select(panel_embedded_data,(size_t)panel_embedded_size,fdt,panel),length);
 }
+
+qcom_panel_chromaticity qcom_panel_chromaticity_of(const void*description){
+	qcom_panel_chromaticity out={0};
+	int size=0;
+	const uint8_t*bytes;
+	if(!description)return out;
+	bytes=fdt_getprop(description,0,"auxiliaryos,edid-chromaticity",&size);
+	if(!bytes||size!=(int)sizeof(out.bytes))return out;
+	memcpy(out.bytes,bytes,sizeof(out.bytes));
+	out.valid=true;
+	out.wide_gamut=fdt_getprop(description,0,"auxiliaryos,wide-gamut",NULL)!=NULL;
+	return out;
+}
+
+qcom_panel_chromaticity qcom_panel_chromaticity_get(const void*fdt,int panel){
+	const panel_description_pack*pack=__atomic_load_n(&pack_override,__ATOMIC_ACQUIRE);
+	if(pack)return qcom_panel_chromaticity_of(panel_description_select(pack->data,pack->size,fdt,panel));
+	return qcom_panel_chromaticity_of(panel_description_select(panel_embedded_data,(size_t)panel_embedded_size,fdt,panel));
+}

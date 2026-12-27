@@ -12,6 +12,12 @@
  */
 / {
 	compatible = "auxiliaryos,panel-description";
+	/*
+	 * Single-unit factory XYZ measurement at ~616 nits (EDID bytes 25..34);
+	 * emitted only when panel_xml.chromaticity=1 is set on the command line.
+	 */
+	auxiliaryos,edid-chromaticity = [07 87 af 51 3f b7 22 0d 4e 52];
+	auxiliaryos,wide-gamut;
 	auxiliaryos,backlight-pbrt-table = [
 		00 00 01 00 06 00 10 00 1e 00 31 00 49 00 66 00
 		89 00 b0 00 da 00 09 01 3d 01 70 01 a6 01 e1 01
