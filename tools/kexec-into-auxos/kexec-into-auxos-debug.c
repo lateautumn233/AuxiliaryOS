@@ -105,6 +105,8 @@ static int vm_selftest_set(const char *val, const struct kernel_param *kp)
 	static const struct { const char *sym; bool listed; } names[] = {
 		{ "disksize_store [zram]", true }, { "disksize_store.cfi [zram]", true },
 		{ "load_module", true }, { "f2fs_build_segment_manager.lto_priv.0", true },
+		{ "sde_evtlog_init [msm_drm]", true }, { "sde_evtlog_init", false },
+		{ "sde_evtlog_init [vendor]", false },
 		{ "vcalloc", false }, { "__vmalloc_array", false },
 		{ "my_disksize_store", false }, { "disksize_storex [zram]", false },
 		/* the right name from the wrong module */

@@ -57,6 +57,12 @@ static const struct {
 	{ "bpf_jit_alloc_exec" }, { "bpf_prog_alloc_no_stats" }, { "htab_map_alloc" },
 	{ "prealloc_init" },			/* a BPF hash map's preallocated elements */
 	{ "array_map_alloc" },			/* a BPF array map */
+	/*
+	 * msm_drm's event log: one vzalloc() ring the CPU writes and reads (for
+	 * debugfs and dumps), never given to a device. Its pages lie scattered
+	 * through RAM: some 600 holes for 3 MiB.
+	 */
+	{ "sde_evtlog_init", "msm_drm" },
 };
 
 /*
