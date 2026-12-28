@@ -703,6 +703,21 @@ static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel,const c
 }
 
 /*
+ * panel_xml.edid_video_input=<0..255>: when non-zero, emit EDIDVersion=1,
+ * EDIDRevision=4 and VideoInputDefinition=<value> in EDID Configuration.
+ * Off (0) by default until verified on the device.
+ */
+uint32_t panel_xml_edid_video_input;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(panel_xml_edid_video_input){
+	.key="panel_xml.edid_video_input=",.type=cmd_cb_unsigned,
+	.target.uint32=&panel_xml_edid_video_input,
+	.val_len=sizeof(panel_xml_edid_video_input),
+	.min.uint32=0,.max.uint32=255,
+};
+#endif
+
+/*
  * panel_xml.chromaticity=1 emits optional per-panel EDID chromaticity bytes
  * (25..34) and InterfaceWideGamut from a panel description. Off by default so
  * single-unit factory measurements are never applied to other units.
@@ -760,8 +775,14 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display
 	/* Range-checked at full width: a 64-bit cell must not wrap into range. */
 	uint64_t size_w=0,size_h=0;
 	bool has_size=acpi_dt_panel_size(fdt,panel,&size_w,&size_h)&&size_w<=4095U&&size_h<=4095U;
-	if(has_size||chroma.valid){
+	if(has_size||chroma.valid||panel_xml_edid_video_input){
 		panel_put(buffer,"<Group id=\"EDID Configuration\">\n");
+		if(panel_xml_edid_video_input){
+			panel_put(buffer," <EDIDVersion>1</EDIDVersion>\n");
+			panel_put(buffer," <EDIDRevision>4</EDIDRevision>\n");
+			panel_put(buffer," <VideoInputDefinition>%u</VideoInputDefinition>\n",
+				(unsigned)panel_xml_edid_video_input);
+		}
 		if(has_size){
 			uint32_t phys_w=(uint32_t)size_w,phys_h=(uint32_t)size_h;
 			uint32_t w_cm=MIN((phys_w+5U)/10U,255U);
