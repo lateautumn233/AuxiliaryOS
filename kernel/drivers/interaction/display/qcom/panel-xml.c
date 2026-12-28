@@ -416,11 +416,24 @@ static void panel_rate_commands(panel_buffer*buffer,const void*fdt,const panel_t
 	}
 }
 
+/*
+ * panel_xml.rgb10_format=1: emit InterfaceColorFormat 38
+ * (QDI_PIXEL_FORMAT_RGB_101010_30BPP) instead of 27 for 30-bpp panels.
+ * Off by default until verified on the device.
+ */
+bool panel_xml_rgb10_format;
+#ifndef ACPI_DT_HOST
+REGISTER_CMDLINE(panel_xml_rgb10_format){
+	.key="panel_xml.rgb10_format=",.type=cmd_cb_bool,
+	.target.boolean=&panel_xml_rgb10_format,.val_len=sizeof(panel_xml_rgb10_format),
+};
+#endif
+
 /* InterfaceColorFormat and DSIColorFormat for the panel's bits per pixel. */
 static bool panel_formats(uint32_t bpp,uint32_t*interface,uint32_t*dsi){
 	switch(bpp){
 		case 24:*interface=3,*dsi=36;return true;
-		case 30:*interface=27,*dsi=42;return true;
+		case 30:*interface=panel_xml_rgb10_format?38:27,*dsi=42;return true;
 		default:return false;
 	}
 }
