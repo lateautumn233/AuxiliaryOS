@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
+#include <linux/i2c.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
 #include <linux/irqchip/arm-gic-v3.h>
@@ -208,6 +209,26 @@ static void find_lpi_tables(void)
 	}
 }
 
+/*
+ * A ramoops region a bootloader left in System RAM, as a reserved-memory node
+ * without no-map, is PageReserved, so the scan would keep it back and AuxOS
+ * could not map its own console there. Only the CPUs write it, and AuxOS
+ * reserves the node itself: hand it over.
+ */
+static void find_ramoops(void)
+{
+	struct device_node *np;
+
+	for_each_compatible_node(np, NULL, "ramoops") {
+		struct resource res;
+
+		if (!of_address_to_resource(np, 0, &res) &&
+		    region_intersects(res.start, resource_size(&res), IORESOURCE_SYSTEM_RAM,
+				      IORES_DESC_NONE) == REGION_INTERSECTS)
+			lpi_table_add("ramoops", res.start, resource_size(&res));
+	}
+}
+
 static void __noreturn restart_now(const char *why)
 {
 	pr_emerg("kexec-into-auxos: %s; emergency restart\n", why);
@@ -239,12 +260,20 @@ static void drop_shutdown_hooks(void)
 		if (!*name)
 			continue;
 		drv = driver_find(name, &platform_bus_type);
-		if (!drv) {
-			pr_emerg("kexec-into-auxos: no platform driver %s\n", name);
+		if (drv) {
+			to_platform_driver(drv)->shutdown = NULL;
+			pr_emerg("kexec-into-auxos: %s platform shutdown hook dropped\n", name);
 			continue;
 		}
-		to_platform_driver(drv)->shutdown = NULL;
-		pr_emerg("kexec-into-auxos: %s shutdown hook dropped\n", name);
+#if IS_ENABLED(CONFIG_I2C)
+		drv = driver_find(name, &i2c_bus_type);
+		if (drv) {
+			to_i2c_driver(drv)->shutdown = NULL;
+			pr_emerg("kexec-into-auxos: %s i2c shutdown hook dropped\n", name);
+			continue;
+		}
+#endif
+		pr_emerg("kexec-into-auxos: no platform/i2c driver %s\n", name);
 	}
 	kfree(list);
 }
@@ -374,6 +403,7 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 		restart_now("an ITS did not go quiescent");
 	if (full_mem) {
 		find_lpi_tables();
+		find_ramoops();
 		bitmap_find_boot_tree();
 		bitmap_find_crash_log();
 	}
