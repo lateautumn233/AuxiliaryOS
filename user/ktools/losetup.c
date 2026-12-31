@@ -10,6 +10,7 @@ static void usage(void){
 		" losetup -d DEVICE      detach DEVICE\n\n"
 		"Options:\n"
 		" -r, --read-only        refuse writes to the device\n"
+		" -P, --partscan         read the partition table of the new device\n"
 		" -d, --detach DEVICE    detach DEVICE (loopN or /dev/loopN)\n"
 		" -h, --help             display this help and exit");
 }
@@ -28,15 +29,17 @@ static int loop_number(const char*name){
 int losetup_main(int argc,char**argv){
 	static const struct option options[]={
 		{"read-only",no_argument,NULL,'r'},
+		{"partscan",no_argument,NULL,'P'},
 		{"detach",required_argument,NULL,'d'},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
 	const char*detach=NULL;
-	bool read_only=false;
+	bool read_only=false,partscan=false;
 	int option;
-	while((option=getopt_long(argc,argv,"rd:h",options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"rPd:h",options,NULL))!=-1)switch(option){
 		case 'r':read_only=true;break;
+		case 'P':partscan=true;break;
 		case 'd':detach=optarg;break;
 		case 'h':usage();return 0;
 		default:usage();return 2;
@@ -79,7 +82,7 @@ int losetup_main(int argc,char**argv){
 	if(loopfd<0){ktool_perror(loop_path);close(backing);return 1;}
 	struct loop_config config={0};
 	config.fd=(__u32)backing;
-	config.info.lo_flags=read_only?LO_FLAGS_READ_ONLY:0;
+	config.info.lo_flags=(read_only?LO_FLAGS_READ_ONLY:0)|(partscan?LO_FLAGS_PARTSCAN:0);
 	int result=ioctl(loopfd,LOOP_CONFIGURE,&config);
 	close(loopfd);
 	close(backing);
