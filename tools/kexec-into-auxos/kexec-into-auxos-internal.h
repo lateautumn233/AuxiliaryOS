@@ -107,6 +107,15 @@ extern unsigned long full_mem_vm_npfn;
 /* the same, for the pages behind the struct page array (full_mem_own_mark()) */
 extern unsigned long *full_mem_own_bits;
 /*
+ * The same again, for the pages a live apps-smmu context can reach and the
+ * tables that map them (full_mem_smmu_mark()): never handed over.
+ */
+extern unsigned long *full_mem_smmu_bits;
+extern int full_mem_smmu_map(void);
+extern void full_mem_smmu_unmap(void);
+struct full_mem_smmu_stats;
+extern void full_mem_smmu_mark(struct full_mem_smmu_stats *st);
+/*
  * The hotplug bitmap: a bit for every usable page, by System RAM range; the
  * pages the /memory reg keeps are cleared before it is written over its
  * staged data (kexec-into-auxos.h).
@@ -164,6 +173,11 @@ enum full_mem_kind {
 	FM_KINDS
 };
 
+struct full_mem_smmu_stats {
+	unsigned int cbs, tables, unreadable, bypass;
+	unsigned long reach;		/* pages marked */
+};
+
 struct full_mem_scan {
 	unsigned long buddy_left;	/* tail pages of the free block just seen */
 	unsigned long next_pfn;
@@ -171,6 +185,8 @@ struct full_mem_scan {
 	const unsigned long *vm_bits;	/* full_mem_vm_mark()'s, or NULL */
 	unsigned long vm_npfn;
 	const unsigned long *own_bits;	/* full_mem_own_mark()'s, or NULL */
+	const unsigned long *smmu_bits;	/* full_mem_smmu_mark()'s, or NULL */
+	u64 smmu_kept;		/* pages that would qualify but a device can reach */
 	u64 pages[FM_KINDS];
 	u64 cma_pages;		/* pages that qualify inside CMA pageblocks */
 	u64 fine_pages;		/* pages that qualify, page by page */

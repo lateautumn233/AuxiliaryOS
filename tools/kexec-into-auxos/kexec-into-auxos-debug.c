@@ -196,6 +196,65 @@ static const struct kernel_param_ops vm_selftest_ops = {
 module_param_cb(vm_selftest, &vm_selftest_ops, NULL, 0600);
 MODULE_PARM_DESC(vm_selftest, "debug: write 1 to check which vmalloc pages the scan would hand over, read the result");
 
+/*
+ * debug: smmu_survey. Writing 1 walks the live apps-smmu contexts as the
+ * jump does and runs the full-memory scan with what they reach kept out:
+ * how much they reach, and how much of it the scan would have handed over.
+ */
+static char smmu_survey_result[256] = "not run";
+
+static int smmu_survey_get(char *buffer, const struct kernel_param *kp)
+{
+	return scnprintf(buffer, PAGE_SIZE, "%s\n", smmu_survey_result);
+}
+
+static int smmu_survey_set(const char *val, const struct kernel_param *kp)
+{
+	struct full_mem_smmu_stats st;
+	struct full_mem_scan *sc;
+	int r;
+
+	if (!sysfs_streq(val, "1"))
+		return -EINVAL;
+	sc = kzalloc(sizeof(*sc), GFP_KERNEL);
+	if (!sc)
+		return -ENOMEM;
+	mutex_lock(&kexec_into_auxos_lock);
+	r = full_mem_smmu_bits ? -EBUSY : 0;	/* a plan holds them */
+	if (!r && !(full_mem_smmu_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
+		r = -ENOMEM;
+	if (!r)
+		r = full_mem_smmu_map();
+	if (!r) {
+		full_mem_smmu_mark(&st);
+		sc->smmu_bits = full_mem_smmu_bits;
+		sc->vm_npfn = full_mem_vm_npfn;
+		survey_running = true;
+		walk_system_ram_range(0, PHYS_PFN(1ULL << 40), sc, full_mem_walk);
+		survey_running = false;
+		scnprintf(smmu_survey_result, sizeof(smmu_survey_result),
+			  "contexts %u, tables %u (unreadable %u), bypass streams %u; reach %lu MiB, "
+			  "of it otherwise handed over %llu MiB; usable 64K %llu MiB",
+			  st.cbs, st.tables, st.unreadable, st.bypass, st.reach >> (20 - PAGE_SHIFT),
+			  (sc->smmu_kept << PAGE_SHIFT) >> 20, sc->usable >> 20);
+	}
+	if (r != -EBUSY) {
+		full_mem_smmu_unmap();
+		kvfree(full_mem_smmu_bits);
+		full_mem_smmu_bits = NULL;
+	}
+	mutex_unlock(&kexec_into_auxos_lock);
+	kfree(sc);
+	return r;
+}
+
+static const struct kernel_param_ops smmu_survey_ops = {
+	.set = smmu_survey_set,
+	.get = smmu_survey_get,
+};
+module_param_cb(smmu_survey, &smmu_survey_ops, NULL, 0600);
+MODULE_PARM_DESC(smmu_survey, "debug: write 1 to see what live apps-smmu contexts reach, read the result");
+
 static const struct kernel_param_ops survey_ops = {
 	.set = survey_set,
 	.get = survey_get,

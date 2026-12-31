@@ -406,6 +406,7 @@ static void bitmap_own_usable(void)
 	bitmap_buffer_usable(full_mem_bitmap, full_mem_bitmap_len);
 	bitmap_buffer_usable(full_mem_vm_bits, vm_len);
 	bitmap_buffer_usable(full_mem_own_bits, vm_len);
+	bitmap_buffer_usable(full_mem_smmu_bits, vm_len);
 }
 
 /*
@@ -490,6 +491,12 @@ int full_mem_rewrite(void)
 	if (full_mem_own_bits) {
 		full_mem_own_mark(full_mem_own_bits);
 		sc.own_bits = full_mem_own_bits;
+	}
+	if (full_mem_smmu_bits) {
+		struct full_mem_smmu_stats st;
+
+		full_mem_smmu_mark(&st);
+		sc.smmu_bits = full_mem_smmu_bits;
 	}
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), &sc, full_mem_walk);
 	for (unsigned int i = 0; i < range_count; i++)

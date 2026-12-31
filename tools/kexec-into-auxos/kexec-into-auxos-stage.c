@@ -77,6 +77,9 @@ void free_all(void)
 	full_mem_vm_bits = NULL;
 	kvfree(full_mem_own_bits);
 	full_mem_own_bits = NULL;
+	kvfree(full_mem_smmu_bits);
+	full_mem_smmu_bits = NULL;
+	full_mem_smmu_unmap();
 	full_mem_vm_npfn = 0;
 	full_mem = false;
 	full_mem_bitmap_reg = 0;
@@ -377,6 +380,11 @@ int do_arm(const struct kexec_into_auxos_arm *req)
 		/* without them vmalloc and memmap pages only stay out of the map */
 		else if ((full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
 			full_mem_own_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
+		/* without this one nothing a device may still write is known: no plan */
+		if (!r && !(full_mem_smmu_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
+			r = -ENOMEM;
+		if (!r)
+			r = full_mem_smmu_map();
 		shared_find();
 		remotes_find();
 	}

@@ -45,6 +45,7 @@ bool full_mem_live_full;
 unsigned long *full_mem_vm_bits;
 unsigned long full_mem_vm_npfn;
 unsigned long *full_mem_own_bits;
+unsigned long *full_mem_smmu_bits;
 u8 *full_mem_bitmap;
 u64 full_mem_bitmap_reg;
 u32 full_mem_bitmap_len;

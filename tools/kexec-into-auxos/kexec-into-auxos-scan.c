@@ -26,6 +26,9 @@
 #include <linux/pgtable.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/io.h>
 #include "kexec-into-auxos-internal.h"
 
 /*
@@ -419,6 +422,11 @@ int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 		for (unsigned long pfn = blk; pfn < blk + FULL_MEM_BLOCK_PAGES; pfn++) {
 			enum full_mem_kind kind = full_mem_classify(sc, pfn);
 
+			if (kind != FM_OTHER && sc->smmu_bits && pfn < sc->vm_npfn &&
+			    test_bit(pfn, sc->smmu_bits)) {
+				sc->smmu_kept++;
+				kind = FM_OTHER;
+			}
 			count[kind]++;
 			if (kind != FM_OTHER) {
 				sc->fine_pages++;
@@ -458,4 +466,176 @@ void full_mem_print_kinds(const struct full_mem_scan *sc)
 		 (sc->other[FM_OTHER_KERNEL] << PAGE_SHIFT) >> 20,
 		 (sc->fine_pages << PAGE_SHIFT) >> 20,
 		 (sc->cma_pages << PAGE_SHIFT) >> 20);
+	pr_debug("kexec-into-auxos: kept out as a device can reach them: %llu MiB\n",
+		 (sc->smmu_kept << PAGE_SHIFT) >> 20);
+}
+
+/*
+ * The apps-smmu contexts Android leaves live. AuxOS keeps them
+ * (arm_smmu.handoff) so the DSPs and the modem go on DMAing through
+ * Android's tables, and so do buffers a driver freed before the IOVA flush
+ * that would unmap them: a page they reach can be free, slab or on an LRU
+ * and still be written under the next system. Every page a translating
+ * context maps, and every table page, stays out. kgsl-smmu sits behind the
+ * GPU's power domain and is left to AuxOS's own GPU handoff.
+ */
+#define FULL_MEM_SMMU_MAX 4
+static struct { void __iomem *base; resource_size_t size; } fm_smmus[FULL_MEM_SMMU_MAX];
+static unsigned int fm_nsmmu;
+
+int full_mem_smmu_map(void)
+{
+	static const char *const compatible[] = { "qcom,qsmmu-v500", "qcom,smmu-v2", "arm,mmu-500" };
+	struct device_node *np;
+	struct resource res;
+
+	full_mem_smmu_unmap();
+	for (unsigned int c = 0; c < ARRAY_SIZE(compatible); c++) {
+		for_each_compatible_node(np, NULL, compatible[c]) {
+			if (!of_device_is_available(np) || of_address_to_resource(np, 0, &res) ||
+			    strstr(np->name, "kgsl"))
+				continue;
+			if (fm_nsmmu == FULL_MEM_SMMU_MAX) {
+				of_node_put(np);
+				return -E2BIG;
+			}
+			fm_smmus[fm_nsmmu].base = ioremap(res.start, resource_size(&res));
+			if (!fm_smmus[fm_nsmmu].base) {
+				of_node_put(np);
+				full_mem_smmu_unmap();
+				return -ENOMEM;
+			}
+			fm_smmus[fm_nsmmu++].size = resource_size(&res);
+		}
+		if (fm_nsmmu)
+			break;		/* one compatible describes them all */
+	}
+	return 0;
+}
+
+void full_mem_smmu_unmap(void)
+{
+	while (fm_nsmmu) {
+		fm_nsmmu--;
+		iounmap(fm_smmus[fm_nsmmu].base);
+		fm_smmus[fm_nsmmu].base = NULL;
+	}
+}
+
+static void fm_smmu_set(unsigned long pfn, unsigned long n)
+{
+	if (pfn >= full_mem_vm_npfn)
+		return;
+	n = min(n, full_mem_vm_npfn - pfn);
+	bitmap_set(full_mem_smmu_bits, pfn, n);
+}
+
+#define FM_LPAE_OA GENMASK_ULL(47, 12)
+
+/* One LPAE table (4K granule) at @level with @entries entries: the table page and every output. */
+static void fm_smmu_walk(struct full_mem_smmu_stats *st, u64 table, int level, unsigned int entries)
+{
+	unsigned long pfn = PHYS_PFN(table);
+	const u64 *t;
+
+	fm_smmu_set(pfn, 1);
+	st->tables++;
+	if (!pfn_valid(pfn) || !pfn_is_map_memory(pfn)) {
+		st->unreadable++;	/* outside the linear map: what it maps stays unknown */
+		return;
+	}
+	t = (const u64 *)phys_to_virt(table & PAGE_MASK) + (table & ~PAGE_MASK) / 8;
+	for (unsigned int i = 0; i < entries; i++) {
+		u64 d = READ_ONCE(t[i]);
+		unsigned int shift = 39 - 9 * level;
+
+		if (!(d & 1))
+			continue;
+		if (level < 3 && (d & 2)) {
+			fm_smmu_walk(st, d & FM_LPAE_OA, level + 1, 512);
+			continue;
+		}
+		if ((level == 3 && !(d & 2)) || level == 0)
+			continue;	/* reserved encodings */
+		fm_smmu_set(PHYS_PFN(d & FM_LPAE_OA & ~((1ULL << shift) - 1)), 1UL << (shift - PAGE_SHIFT));
+	}
+}
+
+static void fm_smmu_ttbr(struct full_mem_smmu_stats *st, u64 ttbr, unsigned int va_bits)
+{
+	int level = va_bits > 39 ? 0 : va_bits > 30 ? 1 : va_bits > 21 ? 2 : 3;
+	unsigned int shift = 39 - 9 * level;
+
+	if (!(ttbr & GENMASK_ULL(47, 4)))
+		return;
+	fm_smmu_walk(st, ttbr & GENMASK_ULL(47, 4), level, 1U << min(9U, va_bits - shift));
+}
+
+#define SMMU_GR0_IDR0		0x20
+#define SMMU_GR0_IDR1		0x24
+#define SMMU_GR0_SMR(n)		(0x800 + 4 * (n))
+#define SMMU_GR0_S2CR(n)	(0xc00 + 4 * (n))
+#define SMMU_GR1_CBA2R(n)	(0x800 + 4 * (n))
+#define SMMU_CB_SCTLR		0x0
+#define SMMU_CB_TTBR0		0x20
+#define SMMU_CB_TTBR1		0x28
+#define SMMU_CB_TCR		0x30
+
+static void fm_smmu_scan_one(struct full_mem_smmu_stats *st, void __iomem *base, resource_size_t size)
+{
+	u32 idr0 = readl_relaxed(base + SMMU_GR0_IDR0);
+	u32 idr1 = readl_relaxed(base + SMMU_GR0_IDR1);
+	unsigned long pgsz = idr1 & BIT(31) ? SZ_64K : SZ_4K;
+	unsigned int npage = 1U << (((idr1 >> 28) & 7) + 1);
+	unsigned int ncb = idr1 & 0xff, nsmr = idr0 & 0xff;
+
+	/* a stream in bypass reaches every page through HLOS stage 2: counted, nothing to mark */
+	for (unsigned int n = 0; n < nsmr; n++)
+		if ((readl_relaxed(base + SMMU_GR0_SMR(n)) & BIT(31)) &&
+		    ((readl_relaxed(base + SMMU_GR0_S2CR(n)) >> 16) & 3) == 1)
+			st->bypass++;
+	for (unsigned int n = 0; n < ncb; n++) {
+		void __iomem *cb = base + (unsigned long)(npage + n) * pgsz;
+		u32 tcr;
+
+		if ((unsigned long)(npage + n + 1) * pgsz > size)
+			break;
+		if (!(readl_relaxed(cb + SMMU_CB_SCTLR) & 1))
+			continue;	/* not translating */
+		st->cbs++;
+		tcr = readl_relaxed(cb + SMMU_CB_TCR);
+		if (readl_relaxed(base + pgsz + SMMU_GR1_CBA2R(n)) & 1) {
+			/* AArch64 format: TG0 0 and TG1 2 are 4K */
+			if (!(tcr & BIT(7))) {
+				if (((tcr >> 14) & 3) == 0)
+					fm_smmu_ttbr(st, readq_relaxed(cb + SMMU_CB_TTBR0), 64 - (tcr & 0x3f));
+				else
+					st->unreadable++;
+			}
+			if (!(tcr & BIT(23))) {
+				if (((tcr >> 30) & 3) == 2)
+					fm_smmu_ttbr(st, readq_relaxed(cb + SMMU_CB_TTBR1), 64 - ((tcr >> 16) & 0x3f));
+				else
+					st->unreadable++;
+			}
+		} else {
+			/* AArch32 LPAE: 4K, T0SZ and T1SZ three bits */
+			if (!(tcr & BIT(7)))
+				fm_smmu_ttbr(st, readq_relaxed(cb + SMMU_CB_TTBR0), 32 - (tcr & 7));
+			if (!(tcr & BIT(23)))
+				fm_smmu_ttbr(st, readq_relaxed(cb + SMMU_CB_TTBR1), 32 - ((tcr >> 16) & 7));
+		}
+	}
+}
+
+/* Mark what the live contexts reach, right before a scan; nothing allocates. */
+void full_mem_smmu_mark(struct full_mem_smmu_stats *st)
+{
+	*st = (struct full_mem_smmu_stats){};
+	if (!full_mem_smmu_bits)
+		return;
+	bitmap_zero(full_mem_smmu_bits, full_mem_vm_npfn);
+	for (unsigned int i = 0; i < fm_nsmmu; i++)
+		fm_smmu_scan_one(st, fm_smmus[i].base, fm_smmus[i].size);
+	st->reach = bitmap_weight(full_mem_smmu_bits, full_mem_vm_npfn);
 }
