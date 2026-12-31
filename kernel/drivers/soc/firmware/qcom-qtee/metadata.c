@@ -304,7 +304,7 @@ static int userdata_mount(filesystem*fs,file*root){
 #else
 	fs->source=&userdata.view->disk;
 #endif
-	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC;
+	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID;
 	int r=userdata.f2fs->fs_mount(fs,root);
 	if(r)return r;
 	if(userdata.boot_session){
@@ -326,7 +326,7 @@ static int mount_userdata_root_locked(void){
 	if(r==EEXIST)r=file_open(filesystem_get_root(),&target,&FBE_ROOT[1],FILE_READ|FILE_DIR|FILE_NOFOLLOW);
 	if(r)return r;
 	r=filesystem_mount_ex(target,"android_data","userdata",&userdata,
-		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted",&fs);
+		MS_RDONLY|MS_NODEV|MS_NOSUID,"ro,allow_mounted",&fs);
 	/* Only a finished mount owns the view: a failed one is released here, under
 	 * ce_lock, and must leave the view to its caller. */
 	if(!r)fs->source_release=userdata_release;
@@ -760,24 +760,12 @@ int qcom_fbe_fill_keys(void){
 	return r;
 }
 
-/* The mount and the view below it stay strictly read-only, with a UFS firewall or without: a write gets EROFS. */
+/* /data is for everyone: DE can be read and run, and once the CE key is installed written too. The mount and
+ * the UFS firewall stay read-only, so a write still fails (EROFS) without touching the disk. */
 static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
-	if(want&PERM_WRITE)return EROFS;
-	if(want&PERM_RUN)return EACCES;
-	if(!cred->mm)return 0;
-	if(!cred->uid&&perm_capable(cred,NS_CAP_SYS_ADMIN)&&
-		ns_capable(NULL,NS_CAP_SYS_ADMIN))return 0;
-	/* Keep DE private until the CE key is installed. Then use normal VFS
-	 * search and read permissions on each component, including the root. */
-	if(!__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EACCES;
-	want&=~(PERM_ACCESS|PERM_CHDIR);
-	if(!want)return 0;
-	file_perm perm;
-	int r=file_get_perm(fo,&perm);
-	if(r)return r;
-	r=perm_check(cred,perm.uid,perm.gid,perm.mode,perm.acl,want);
-	file_perm_fini(&perm);
-	return r;
+	(void)fo;(void)cred;
+	if((want&PERM_WRITE)&&!__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EROFS;
+	return 0;
 }
 
 static void userdata_release(void*source){

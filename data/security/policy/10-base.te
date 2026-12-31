@@ -96,10 +96,11 @@ allow user_t confd_exec_t:file { open read getattr execute execute_no_trans };
 allow user_t file_t:dir { open read getattr search };
 allow user_t exec_t:dir { open read getattr search };
 allow user_t user_file_t:file *;
-# the decrypted Android userdata: read only, and only what its owners and modes allow once CE is unlocked
-allow user_t android_data_t:file { open read getattr };
-allow user_t android_data_t:dir { open read getattr search };
-allow user_t android_data_t:lnk_file { open read getattr };
+# the decrypted Android userdata on /data: everyone may read and run it, and write once CE is unlocked
+# (android_data refuses writes before that; the mount and the UFS firewall stay read-only anyway)
+allow user_t android_data_t:file *;
+allow user_t android_data_t:dir *;
+allow user_t android_data_t:lnk_file *;
 allow user_t null_device_t:chr_file { open read write getattr ioctl };
 allow user_t self:process { fork signal getattr setexec };
 allow user_t self:tcp_socket *;
