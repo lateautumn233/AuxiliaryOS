@@ -39,6 +39,10 @@
 #define INSN_MSR_ACTLR UINT32_C(0xD5181020)
 #define INSN_MOVZ_ZERO UINT32_C(0xD2800000)
 #define INSN_NOP UINT32_C(0xD503201F)
+#define INSN_MRS_AMCNTENSET0 UINT32_C(0xD53BD2A0)
+#define INSN_MRS_AA64PFR0 UINT32_C(0xD5380400)
+/* How many instructions before the AMCNTENSET0_EL0 read the ID check may be. */
+#define AMU_CHECK_WINDOW 4U
 
 extern const uint8_t efi_nt_errata_blob[];
 extern const uint8_t efi_nt_errata_blob_end[];
@@ -315,12 +319,73 @@ static const char*redirect_transfer(const winload*image,const char**reason){
 	return NULL;
 }
 
+static bool amu_scanned(const efi_arena_view*view,size_t page){
+	const efi_page_record*record=efi_arena_record(view,page);
+	return record->source!=EFI_ALLOCATION_FREE&&(record->type==efi_loader_code||record->type==efi_loader_data);
+}
+
+static unsigned patch_amu_view_locked(efi_domain*domain,const efi_arena_view*view){
+	uint8_t*data=mm_pinned_data(view->memory);
+	uintn_t base=mm_pinned_phys(view->memory);
+	unsigned count=0;
+	for(size_t page=0;page<view->pages;page++){
+		if(!amu_scanned(view,page))continue;
+		bool patched=false;
+		for(size_t offset=page*PAGE_SIZE;offset<(page+1)*PAGE_SIZE;offset+=sizeof(uint32_t)){
+			uint32_t insn,check;
+			memcpy(&insn,data+offset,sizeof(insn));
+			if((insn&~UINT32_C(0x1f))!=INSN_MRS_AMCNTENSET0)continue;
+			bool guarded=false;
+			for(size_t back=1;back<=AMU_CHECK_WINDOW&&!guarded;back++){
+				if(offset<back*sizeof(uint32_t))break;
+				size_t at=offset-back*sizeof(uint32_t);
+				if(!amu_scanned(view,at/PAGE_SIZE))break;
+				memcpy(&check,data+at,sizeof(check));
+				guarded=(check&~UINT32_C(0x1f))==INSN_MRS_AA64PFR0;
+			}
+			if(!guarded)continue;
+			insn=INSN_MOVZ_ZERO|(insn&0x1f);
+			memcpy(data+offset,&insn,sizeof(insn));
+			cache_inv_ins(data+offset,sizeof(insn));
+			patched=true;
+			count++;
+		}
+		if(patched)efi_domain_memory_reused_locked(domain,base+page*PAGE_SIZE,1);
+	}
+	return count;
+}
+
+/*
+ * The HAL (HalpProcGetFeatureBits) reads AMCNTENSET0_EL0 whenever
+ * ID_AA64PFR0_EL1 reports an AMU. Gunyah traps every AMU register and
+ * emulates only some for the HLOS VM; AMCNTENSET0_EL0 is not among them, so
+ * the read comes back as an undefined instruction and the kernel stops with
+ * 0x1E. The blob covers it, but only once winload's transfer is recognized
+ * and redirected. By ExitBootServices winload has loaded the kernel into
+ * loader memory, so the read is also patched there directly, whatever
+ * winload's layout: an AMCNTENSET0_EL0 read with an ID_AA64PFR0_EL1 read
+ * among the four instructions before it becomes movz xN, #0 (no AMU).
+ */
+static unsigned patch_amu_locked(efi_domain*domain){
+	efi_arena_view view;
+	efi_arena_primary(domain,&view);
+	unsigned count=patch_amu_view_locked(domain,&view);
+	for(list*l=list_first(domain->arenas);l;l=list_next(l)){
+		container_val(arena,l,efi_memory_arena,node);
+		efi_arena_extra(domain,arena,&view);
+		count+=patch_amu_view_locked(domain,&view);
+	}
+	return count;
+}
+
 unsigned efi_nt_errata_patch(efi_execution*image,uint64_t caller){
 	efi_domain*domain=image->domain;
 	if(image->nt_errata)return 0;
 	image->nt_errata=true;
 	efi_arena_view view;
 	mutex_lock_uninterruptible(&domain->lock);
+	unsigned amu=patch_amu_locked(domain);
+	log_info("Runtime %llu: %u AMCNTENSET0_EL0 reads patched in loaded images",(unsigned long long)domain->id,amu);
 	if(!efi_arena_find_locked(domain,caller,&view)){
 		mutex_unlock(&domain->lock);
 		log_warn("Runtime %llu: ExitBootServices caller %#llx is outside Runtime memory",
