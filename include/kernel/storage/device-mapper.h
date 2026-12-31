@@ -18,7 +18,7 @@
 #define DM_MAJOR 253U
 #define DM_DEVICES_MAX 64U
 #define DM_MAX_STR_SIZE 4096U
-#define DM_MAX_TARGETS 4096U	/* a fragmented disk image takes one per extent */
+#define DM_MAX_TARGETS 65536U	/* a fragmented disk image takes one per extent */
 #define DM_TARGET_MAX_ARGS 32U
 
 typedef struct dm_target dm_target;

@@ -43,7 +43,7 @@
 #define BOOT_SWITCH "vhdmap.scan"
 #define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
 #define SCAN_DEFAULT_DEPTH 2U
-#define MAX_DM_TARGETS 4096U
+#define MAX_DM_TARGETS 65536U
 #ifndef BLKSSZGET
 #define BLKSSZGET 0x1268U
 #endif
