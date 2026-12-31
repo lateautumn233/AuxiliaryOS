@@ -144,6 +144,11 @@ static const char*const pep_wcn7850_supplies[]={
 #define PEP_TLMM_OUTPUT 1
 #define PEP_TLMM_PULL_DOWN 1
 #define PEP_TLMM_8MA 3
+#define PEP_TLMM_2MA 0
+#define PEP_FAN_COMPATIBLE "xm,xm-pwm-fan"
+#define PEP_FAN_PATH "\\_SB.FAN0"
+#define PEP_FAN_METHOD "WPMX"
+#define PEP_FAN_STND "XMPW"
 
 typedef struct pep_wcn_pmu{
 	const char*compatible;
@@ -685,6 +690,50 @@ static bool pep_add_tlmm_output(aml_bytes*elements,const void*fdt,int node,const
 	return true;
 }
 
+/*
+ * The fan's level shifter follows its supply: raised after it on the way to
+ * D0, dropped before it on the way to D3. The driver has zeroed the PWM by then.
+ */
+static void pep_add_fan_switch(aml_bytes*elements,uint32_t pin,bool on){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,pin);
+	aml_gen_integer(&fields,on?1:0);
+	aml_gen_integer(&fields,0);
+	aml_gen_integer(&fields,PEP_TLMM_OUTPUT);
+	aml_gen_integer(&fields,PEP_TLMM_PULL_DOWN);
+	aml_gen_integer(&fields,PEP_TLMM_2MA);
+	pep_add_resource(elements,"TLMMGPIO",6,&fields);
+	aml_bytes_free(&fields);
+}
+
+static bool pep_add_fan_device(aml_bytes*device,const void*fdt){
+	aml_bytes on,off;
+	int length;
+	int node=acpi_dt_find_compatible(fdt,PEP_FAN_COMPATIBLE);
+	if(node<0||!acpi_dt_is_enabled(fdt,node))return false;
+	const uint32_t*supply=fdt_getprop(fdt,node,"ldo-supply",&length);
+	int regulator=supply&&length==(int)sizeof(uint32_t)?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(supply[0])):-1;
+	const uint32_t*cells=fdt_getprop(fdt,node,"shifter_en",&length);
+	if(regulator<0||!cells||length!=(int)(3*sizeof(uint32_t))||fdt32_to_cpu(cells[2]))return false;
+	int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
+	if(controller<0||!acpi_dt_compatible_contains(fdt,controller,"-tlmm"))return false;
+	uint32_t pin=fdt32_to_cpu(cells[1]);
+	pep_dstate(&on,0);
+	pep_dstate(&off,3);
+	bool ok=pep_add_rail_vote(&on,fdt,regulator,true,0,true);
+	if(ok){
+		pep_add_fan_switch(&on,pin,true);
+		pep_add_fan_switch(&off,pin,false);
+		pep_add_rail_vote(&off,fdt,regulator,false,0,true);
+		pep_add_device_entry(device,PEP_FAN_METHOD,PEP_FAN_PATH,&on,2,&off,2);
+		acpi_dt_info("%s powers %s with its supply and GPIO%u",PEP_FAN_METHOD,PEP_FAN_PATH,(unsigned)pin);
+	}
+	aml_bytes_free(&on);
+	aml_bytes_free(&off);
+	return ok;
+}
+
 static size_t pep_add_node_supplies(aml_bytes*elements,const void*fdt,int node){
 	const char*name;
 	int property,length;
@@ -1124,6 +1173,10 @@ static void pep_add_standard_resources(aml_bytes*device,acpi_dt_context*context)
 		if(duplicate||!pep_add_board_device(device,fdt,&pep_board_devices[i]))continue;
 		emitted[emitted_count++]=pep_board_devices[i].method;
 		aml_gen_string(&names,pep_board_devices[i].stnd);
+		count++;
+	}
+	if(pep_add_fan_device(device,fdt)){
+		aml_gen_string(&names,PEP_FAN_STND);
 		count++;
 	}
 	if(pep_add_pcie_device(device,fdt)){
